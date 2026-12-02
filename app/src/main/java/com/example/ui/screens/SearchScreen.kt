@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -32,6 +34,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.data.VideoModel
 import com.example.viewmodel.YouTubeViewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,7 +53,11 @@ fun SearchScreen(
     val isLoading by viewModel.isSearchLoading.collectAsState()
     val searchError by viewModel.searchError.collectAsState()
     val hasSearched by viewModel.hasSearched.collectAsState()
+
     val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val resultsListState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
 
     val quickSuggestions = listOf(
         "Musik Indonesia",
@@ -66,8 +73,12 @@ fun SearchScreen(
         if (trimmed.isNotEmpty()) {
             query = trimmed
             showSuggestions = false
-            viewModel.search(trimmed)
+            focusManager.clearFocus()
             keyboardController?.hide()
+            viewModel.search(trimmed)
+            coroutineScope.launch {
+                resultsListState.scrollToItem(0)
+            }
         }
     }
 
@@ -140,21 +151,6 @@ fun SearchScreen(
                 .padding(paddingValues)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp)
-            ) {
-                items(quickSuggestions) { suggestion ->
-                    SuggestionChip(
-                        onClick = { submitSearch(suggestion) },
-                        label = { Text(suggestion) }
-                    )
-                }
-            }
-
             if (isLoading) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth(),
@@ -162,7 +158,6 @@ fun SearchScreen(
                 )
             }
 
-            // Live Suggest Text Mode
             if (showSuggestions && query.isNotBlank()) {
                 val combinedSuggestions = remember(query, suggestions, searchHistory) {
                     val trimmed = query.trim()
@@ -176,7 +171,9 @@ fun SearchScreen(
 
                 LazyColumn(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .imePadding()
                         .testTag("search_suggestions_list"),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
@@ -197,9 +194,18 @@ fun SearchScreen(
                 }
             } else if (showSuggestions && query.isBlank() && searchHistory.isNotEmpty()) {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .imePadding(),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
+                    item {
+                        QuickSuggestionsRow(
+                            suggestions = quickSuggestions,
+                            onSelect = { submitSearch(it) }
+                        )
+                    }
                     items(searchHistory, key = { it }) { historyItem ->
                         SuggestionRowItem(
                             suggestion = historyItem,
@@ -244,42 +250,56 @@ fun SearchScreen(
                 when {
                     isLoading && searchResults.isEmpty() -> {
                         Box(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
                             contentAlignment = Alignment.Center
                         ) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         }
                     }
                     !hasSearched && searchResults.isEmpty() -> {
-                        Box(
+                        Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center
+                                .weight(1f)
+                                .fillMaxWidth()
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            QuickSuggestionsRow(
+                                suggestions = quickSuggestions,
+                                onSelect = { submitSearch(it) }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                Text(
-                                    text = "Ketik kata kunci di atas untuk mencari video YouTube secara langsung.",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    textAlign = TextAlign.Center
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                    Text(
+                                        text = "Ketik kata kunci di atas untuk mencari video YouTube secara langsung.",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     }
                     hasSearched && searchResults.isEmpty() && !isLoading -> {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .weight(1f)
+                                .fillMaxWidth()
                                 .padding(32.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -294,9 +314,19 @@ fun SearchScreen(
                     }
                     else -> {
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 16.dp)
+                            state = resultsListState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .testTag("search_results_list"),
+                            contentPadding = PaddingValues(bottom = 24.dp)
                         ) {
+                            item {
+                                QuickSuggestionsRow(
+                                    suggestions = quickSuggestions,
+                                    onSelect = { submitSearch(it) }
+                                )
+                            }
                             items(searchResults, key = { it.id }) { video ->
                                 VideoCardItem(
                                     video = video,
@@ -307,6 +337,27 @@ fun SearchScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickSuggestionsRow(
+    suggestions: List<String>,
+    onSelect: (String) -> Unit
+) {
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp)
+    ) {
+        items(suggestions) { suggestion ->
+            SuggestionChip(
+                onClick = { onSelect(suggestion) },
+                label = { Text(suggestion) }
+            )
         }
     }
 }

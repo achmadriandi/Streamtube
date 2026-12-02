@@ -264,6 +264,13 @@ fun PlayerScreen(
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                             setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                                         }
+                                        val isEmulator = Build.HARDWARE.contains("ranchu", ignoreCase = true) ||
+                                            Build.HARDWARE.contains("goldfish", ignoreCase = true) ||
+                                            Build.FINGERPRINT.contains("generic", ignoreCase = true) ||
+                                            Build.PRODUCT.contains("sdk", ignoreCase = true)
+                                        if (isEmulator) {
+                                            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                                        }
                                         settings.javaScriptEnabled = true
                                         settings.domStorageEnabled = true
                                         settings.loadWithOverviewMode = true
@@ -281,7 +288,7 @@ fun PlayerScreen(
 
                                         addJavascriptInterface(
                                             YouTubePlayerBridge { _ ->
-                                                post {
+                                                Handler(Looper.getMainLooper()).post {
                                                     if (!useWebPlayerMode) {
                                                         useWebPlayerMode = true
                                                     }
