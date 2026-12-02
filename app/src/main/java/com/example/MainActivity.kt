@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -10,9 +12,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -32,10 +36,38 @@ class MainActivity : ComponentActivity() {
             StreamTubeTheme {
                 val navController = rememberNavController()
                 val viewModel: YouTubeViewModel = viewModel()
+                val context = LocalContext.current
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val currentRoute = navBackStackEntry?.destination?.route
+                val availableUpdate by viewModel.availableUpdate.collectAsState()
 
                 val showBottomBar = currentRoute == "home" || currentRoute == "saved" || currentRoute == "settings"
+
+                availableUpdate?.let { update ->
+                    AlertDialog(
+                        onDismissRequest = { viewModel.dismissUpdateDialog() },
+                        icon = { Icon(imageVector = Icons.Default.SystemUpdate, contentDescription = null) },
+                        title = { Text("Update Tersedia (${update.versionName})") },
+                        text = { Text(update.releaseNotes) },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    viewModel.dismissUpdateDialog()
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl))
+                                    context.startActivity(intent)
+                                },
+                                modifier = Modifier.testTag("confirm_update_button")
+                            ) {
+                                Text("Unduh & Update")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                                Text("Nanti")
+                            }
+                        }
+                    )
+                }
 
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),

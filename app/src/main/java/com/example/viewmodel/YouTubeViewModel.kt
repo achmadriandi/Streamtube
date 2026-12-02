@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateInfo
 import com.example.data.CommentModel
 import com.example.data.VideoModel
 import com.example.data.YouTubeRepository
@@ -23,6 +25,7 @@ private val Context.dataStore by preferencesDataStore(name = "streamtube_setting
 class YouTubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = YouTubeRepository()
+    private val updateChecker = AppUpdateChecker()
     private val apiKeyPref = stringPreferencesKey("youtube_api_key")
     private val searchHistoryPref = stringPreferencesKey("search_history")
 
@@ -77,6 +80,15 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
     private val _selectedCategory = MutableStateFlow("All")
     val selectedCategory: StateFlow<String> = _selectedCategory.asStateFlow()
 
+    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _updateStatusMessage = MutableStateFlow<String?>(null)
+    val updateStatusMessage: StateFlow<String?> = _updateStatusMessage.asStateFlow()
+
     private var suggestionJob: Job? = null
 
     init {
@@ -88,7 +100,35 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 _searchHistory.value = savedHistory.split("\n").filter { it.isNotBlank() }
             }
             loadTrending()
+            checkForUpdates(manual = false)
         }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            if (manual) _updateStatusMessage.value = null
+            val result = updateChecker.checkLatestRelease()
+            result.onSuccess { info ->
+                _availableUpdate.value = info
+                if (manual) {
+                    _updateStatusMessage.value = if (info != null) {
+                        "Versi baru tersedia: ${info.versionName}"
+                    } else {
+                        "Aplikasi sudah menggunakan versi terbaru."
+                    }
+                }
+            }.onFailure { err ->
+                if (manual) {
+                    _updateStatusMessage.value = "Gagal mengecek pembaruan: ${err.localizedMessage ?: "Periksa koneksi"}"
+                }
+            }
+            _isCheckingUpdate.value = false
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _availableUpdate.value = null
     }
 
     fun setApiKey(key: String) {
