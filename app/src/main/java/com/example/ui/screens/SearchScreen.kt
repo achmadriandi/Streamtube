@@ -1,22 +1,34 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.data.VideoModel
 import com.example.viewmodel.YouTubeViewModel
@@ -28,10 +40,36 @@ fun SearchScreen(
     onBack: () -> Unit,
     onVideoSelected: (VideoModel) -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
+    val lastQuery by viewModel.lastSearchQuery.collectAsState()
+    var query by remember { mutableStateOf(lastQuery) }
+    var showSuggestions by remember { mutableStateOf(lastQuery.isBlank()) }
+
     val searchResults by viewModel.searchResults.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
+    val suggestions by viewModel.suggestions.collectAsState()
+    val searchHistory by viewModel.searchHistory.collectAsState()
+    val isLoading by viewModel.isSearchLoading.collectAsState()
+    val searchError by viewModel.searchError.collectAsState()
+    val hasSearched by viewModel.hasSearched.collectAsState()
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    val quickSuggestions = listOf(
+        "Musik Indonesia",
+        "Tutorial Kotlin Android",
+        "Podcast",
+        "Gaming",
+        "Berita Terkini",
+        "Lofi Hip Hop"
+    )
+
+    fun submitSearch(searchText: String = query) {
+        val trimmed = searchText.trim()
+        if (trimmed.isNotEmpty()) {
+            query = trimmed
+            showSuggestions = false
+            viewModel.search(trimmed)
+            keyboardController?.hide()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -39,26 +77,43 @@ fun SearchScreen(
                 title = {
                     OutlinedTextField(
                         value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("Search YouTube...") },
+                        onValueChange = { newText ->
+                            query = newText
+                            showSuggestions = true
+                            viewModel.onSearchQueryChanged(newText)
+                        },
+                        placeholder = { Text("Cari video YouTube...") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(end = 8.dp)
+                            .padding(end = 4.dp)
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused && query.isNotBlank()) {
+                                    showSuggestions = true
+                                    viewModel.onSearchQueryChanged(query)
+                                }
+                            }
                             .testTag("search_text_field"),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
-                            onSearch = {
-                                if (query.isNotBlank()) {
-                                    viewModel.search(query)
-                                    keyboardController?.hide()
-                                }
-                            }
+                            onSearch = { submitSearch() }
                         ),
                         trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = {
+                                        query = ""
+                                        showSuggestions = true
+                                        viewModel.onSearchQueryChanged("")
+                                    }) {
+                                        Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear")
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { submitSearch() },
+                                    modifier = Modifier.testTag("search_submit_button")
+                                ) {
+                                    Icon(imageVector = Icons.Default.Search, contentDescription = "Search")
                                 }
                             }
                         },
@@ -85,47 +140,232 @@ fun SearchScreen(
                 .padding(paddingValues)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            Row(
+            LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.Center
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp)
             ) {
-                Button(
-                    onClick = {
-                        if (query.isNotBlank()) {
-                            viewModel.search(query)
-                            keyboardController?.hide()
-                        }
-                    },
-                    modifier = Modifier.testTag("search_submit_button")
-                ) {
-                    Icon(imageVector = Icons.Default.Search, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Search YouTube")
+                items(quickSuggestions) { suggestion ->
+                    SuggestionChip(
+                        onClick = { submitSearch(suggestion) },
+                        label = { Text(suggestion) }
+                    )
                 }
             }
 
             if (isLoading) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            // Live Suggest Text Mode
+            if (showSuggestions && query.isNotBlank()) {
+                val combinedSuggestions = remember(query, suggestions, searchHistory) {
+                    val trimmed = query.trim()
+                    val matchingHistory = searchHistory.filter {
+                        it.contains(trimmed, ignoreCase = true)
+                    }
+                    (matchingHistory + suggestions)
+                        .distinctBy { it.lowercase() }
+                        .ifEmpty { listOf(trimmed) }
                 }
-            } else {
+
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 16.dp)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("search_suggestions_list"),
+                    contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
-                    items(searchResults, key = { it.id }) { video ->
-                        VideoCardItem(
-                            video = video,
-                            onClick = { onVideoSelected(video) }
+                    items(combinedSuggestions, key = { it }) { itemText ->
+                        val isFromHistory = searchHistory.any { it.equals(itemText, ignoreCase = true) }
+                        SuggestionRowItem(
+                            suggestion = itemText,
+                            typedQuery = query.trim(),
+                            isHistory = isFromHistory,
+                            onSelect = { submitSearch(itemText) },
+                            onFillQuery = {
+                                query = "$itemText "
+                                showSuggestions = true
+                                viewModel.onSearchQueryChanged(query)
+                            }
                         )
                     }
                 }
+            } else if (showSuggestions && query.isBlank() && searchHistory.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    items(searchHistory, key = { it }) { historyItem ->
+                        SuggestionRowItem(
+                            suggestion = historyItem,
+                            typedQuery = "",
+                            isHistory = true,
+                            onSelect = { submitSearch(historyItem) },
+                            onFillQuery = {
+                                query = "$historyItem "
+                                showSuggestions = true
+                                viewModel.onSearchQueryChanged(query)
+                            }
+                        )
+                    }
+                }
+            } else {
+                searchError?.let { errorMsg ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = errorMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (query.isNotBlank()) {
+                                OutlinedButton(onClick = { submitSearch() }) {
+                                    Text("Coba Lagi")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                when {
+                    isLoading && searchResults.isEmpty() -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    !hasSearched && searchResults.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Text(
+                                    text = "Ketik kata kunci di atas untuk mencari video YouTube secara langsung.",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                    hasSearched && searchResults.isEmpty() && !isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Tidak ada video ditemukan untuk \"$lastQuery\".",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.secondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 16.dp)
+                        ) {
+                            items(searchResults, key = { it.id }) { video ->
+                                VideoCardItem(
+                                    video = video,
+                                    onClick = { onVideoSelected(video) }
+                                )
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionRowItem(
+    suggestion: String,
+    typedQuery: String,
+    isHistory: Boolean,
+    onSelect: () -> Unit,
+    onFillQuery: () -> Unit
+) {
+    val styledText = remember(suggestion, typedQuery) {
+        buildAnnotatedString {
+            if (typedQuery.isNotEmpty() && suggestion.startsWith(typedQuery, ignoreCase = true)) {
+                append(suggestion.substring(0, typedQuery.length))
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    append(suggestion.substring(typedQuery.length))
+                }
+            } else {
+                withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
+                    append(suggestion)
+                }
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("suggestion_item_$suggestion"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = if (isHistory) Icons.Default.History else Icons.Default.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = styledText,
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(
+            onClick = onFillQuery,
+            modifier = Modifier.size(48.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.NorthWest,
+                contentDescription = "Gunakan saran kata kunci",
+                tint = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

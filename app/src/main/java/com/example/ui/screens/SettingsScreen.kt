@@ -21,7 +21,7 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val currentApiKey by viewModel.apiKey.collectAsState()
-    var apiKeyInput by remember { mutableStateOf(currentApiKey) }
+    var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
     var savedMessage by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -61,21 +61,24 @@ fun SettingsScreen(
                     ) {
                         Icon(imageVector = Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text(
-                            text = "YouTube Data API v3 Key",
+                            text = "YouTube Data API v3 Key (Opsional)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
                     Text(
-                        text = "StreamTube works out-of-the-box with curated popular videos. To fetch live real-time videos, search results, and comments from YouTube, enter your YouTube Data API v3 key below.",
+                        text = "StreamTube sudah mendukung pencarian video YouTube secara langsung tanpa API Key. Jika Anda memiliki YouTube Data API v3 Key pribadi, masukkan di bawah ini untuk memakai kuota API resmi dan komentar live.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.secondary
                     )
 
                     OutlinedTextField(
                         value = apiKeyInput,
-                        onValueChange = { apiKeyInput = it },
+                        onValueChange = {
+                            apiKeyInput = it
+                            savedMessage = false
+                        },
                         label = { Text("API Key") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("api_key_input")
@@ -93,7 +96,7 @@ fun SettingsScreen(
 
                     if (savedMessage) {
                         Text(
-                            text = "API Key saved successfully! Feed refreshed.",
+                            text = "API Key tersimpan! Feed diperbarui.",
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -115,7 +118,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Version 1.0.0\nPowered by Jetpack Compose, Material 3, Retrofit, and the YouTube Data API v3.",
+                        text = "Version 1.1.0\nPowered by Jetpack Compose, Material 3, Retrofit, and YouTube Live / Data API v3.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.secondary
                     )

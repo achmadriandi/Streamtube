@@ -103,7 +103,8 @@ data class VideoModel(
     val channelTitle: String,
     val publishedAt: String,
     val viewCount: String,
-    val likeCount: String
+    val likeCount: String,
+    val duration: String = ""
 )
 
 data class CommentModel(
@@ -113,4 +114,9 @@ data class CommentModel(
     val text: String,
     val publishedAt: String,
     val likes: Int
+)
+
+data class VideoFetchResult(
+    val videos: List<VideoModel>,
+    val errorMessage: String? = null
 )

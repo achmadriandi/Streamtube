@@ -19,19 +19,16 @@ fun SavedScreen(
     viewModel: YouTubeViewModel,
     onVideoSelected: (VideoModel) -> Unit
 ) {
-    val videos by viewModel.videos.collectAsState()
+    val knownVideos by viewModel.knownVideos.collectAsState()
     val likedIds by viewModel.likedVideos.collectAsState()
     val savedIds by viewModel.watchLater.collectAsState()
 
     var selectedTab by remember { mutableStateOf(0) }
     val tabs = listOf("Liked (${likedIds.size})", "Watch Later (${savedIds.size})")
 
-    val displayedVideos = remember(videos, likedIds, savedIds, selectedTab) {
-        if (selectedTab == 0) {
-            videos.filter { likedIds.contains(it.id) }
-        } else {
-            videos.filter { savedIds.contains(it.id) }
-        }
+    val displayedVideos = remember(knownVideos, likedIds, savedIds, selectedTab) {
+        val targetIds = if (selectedTab == 0) likedIds else savedIds
+        targetIds.mapNotNull { knownVideos[it] }
     }
 
     Scaffold(
