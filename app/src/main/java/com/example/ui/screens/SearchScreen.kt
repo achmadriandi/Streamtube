@@ -5,8 +5,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,6 +27,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -33,6 +44,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.data.VideoModel
+import com.example.ui.util.LocalIsTvDevice
+import com.example.ui.util.tvFocusHighlight
 import com.example.viewmodel.YouTubeViewModel
 import kotlinx.coroutines.launch
 
@@ -46,6 +59,7 @@ fun SearchScreen(
     val lastQuery by viewModel.lastSearchQuery.collectAsState()
     var query by remember { mutableStateOf(lastQuery) }
     var showSuggestions by remember { mutableStateOf(lastQuery.isBlank()) }
+    val isTv = LocalIsTvDevice.current
 
     val searchResults by viewModel.searchResults.collectAsState()
     val suggestions by viewModel.suggestions.collectAsState()
@@ -57,6 +71,7 @@ fun SearchScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val resultsListState = rememberLazyListState()
+    val resultsGridState = rememberLazyGridState()
     val coroutineScope = rememberCoroutineScope()
 
     val quickSuggestions = listOf(
@@ -78,6 +93,7 @@ fun SearchScreen(
             viewModel.search(trimmed)
             coroutineScope.launch {
                 resultsListState.scrollToItem(0)
+                resultsGridState.scrollToItem(0)
             }
         }
     }
@@ -98,6 +114,16 @@ fun SearchScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(end = 4.dp)
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyUp &&
+                                    (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                                ) {
+                                    submitSearch()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .onFocusChanged { focusState ->
                                 if (focusState.isFocused && query.isNotBlank()) {
                                     showSuggestions = true
@@ -112,17 +138,22 @@ fun SearchScreen(
                         trailingIcon = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (query.isNotEmpty()) {
-                                    IconButton(onClick = {
-                                        query = ""
-                                        showSuggestions = true
-                                        viewModel.onSearchQueryChanged("")
-                                    }) {
+                                    IconButton(
+                                        onClick = {
+                                            query = ""
+                                            showSuggestions = true
+                                            viewModel.onSearchQueryChanged("")
+                                        },
+                                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.06f)
+                                    ) {
                                         Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear")
                                     }
                                 }
                                 IconButton(
                                     onClick = { submitSearch() },
-                                    modifier = Modifier.testTag("search_submit_button")
+                                    modifier = Modifier
+                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.06f)
+                                        .testTag("search_submit_button")
                                 ) {
                                     Icon(imageVector = Icons.Default.Search, contentDescription = "Search")
                                 }
@@ -135,7 +166,10 @@ fun SearchScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                    ) {
                         Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -145,129 +179,164 @@ fun SearchScreen(
             )
         }
     ) { paddingValues ->
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            if (isLoading) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+            val useGrid = isTv || maxWidth >= 600.dp
+            val sidePadding = if (isTv) 24.dp else 12.dp
 
-            if (showSuggestions && query.isNotBlank()) {
-                val combinedSuggestions = remember(query, suggestions, searchHistory) {
-                    val trimmed = query.trim()
-                    val matchingHistory = searchHistory.filter {
-                        it.contains(trimmed, ignoreCase = true)
-                    }
-                    (matchingHistory + suggestions)
-                        .distinctBy { it.lowercase() }
-                        .ifEmpty { listOf(trimmed) }
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (isLoading) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
 
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .imePadding()
-                        .testTag("search_suggestions_list"),
-                    contentPadding = PaddingValues(vertical = 4.dp)
-                ) {
-                    items(combinedSuggestions, key = { it }) { itemText ->
-                        val isFromHistory = searchHistory.any { it.equals(itemText, ignoreCase = true) }
-                        SuggestionRowItem(
-                            suggestion = itemText,
-                            typedQuery = query.trim(),
-                            isHistory = isFromHistory,
-                            onSelect = { submitSearch(itemText) },
-                            onFillQuery = {
-                                query = "$itemText "
-                                showSuggestions = true
-                                viewModel.onSearchQueryChanged(query)
-                            }
-                        )
+                if (showSuggestions && query.isNotBlank()) {
+                    val combinedSuggestions = remember(query, suggestions, searchHistory) {
+                        val trimmed = query.trim()
+                        val matchingHistory = searchHistory.filter {
+                            it.contains(trimmed, ignoreCase = true)
+                        }
+                        (matchingHistory + suggestions)
+                            .distinctBy { it.lowercase() }
+                            .ifEmpty { listOf(trimmed) }
                     }
-                }
-            } else if (showSuggestions && query.isBlank() && searchHistory.isNotEmpty()) {
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .imePadding(),
-                    contentPadding = PaddingValues(vertical = 4.dp)
-                ) {
-                    item {
-                        QuickSuggestionsRow(
-                            suggestions = quickSuggestions,
-                            onSelect = { submitSearch(it) }
-                        )
-                    }
-                    items(searchHistory, key = { it }) { historyItem ->
-                        SuggestionRowItem(
-                            suggestion = historyItem,
-                            typedQuery = "",
-                            isHistory = true,
-                            onSelect = { submitSearch(historyItem) },
-                            onFillQuery = {
-                                query = "$historyItem "
-                                showSuggestions = true
-                                viewModel.onSearchQueryChanged(query)
-                            }
-                        )
-                    }
-                }
-            } else {
-                searchError?.let { errorMsg ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        shape = RoundedCornerShape(12.dp),
+
+                    LazyColumn(
                         modifier = Modifier
+                            .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .imePadding()
+                            .testTag("search_suggestions_list"),
+                        contentPadding = PaddingValues(vertical = 4.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = errorMsg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (query.isNotBlank()) {
-                                OutlinedButton(onClick = { submitSearch() }) {
-                                    Text("Coba Lagi")
+                        items(combinedSuggestions, key = { it }) { itemText ->
+                            val isFromHistory = searchHistory.any { it.equals(itemText, ignoreCase = true) }
+                            SuggestionRowItem(
+                                suggestion = itemText,
+                                typedQuery = query.trim(),
+                                isHistory = isFromHistory,
+                                onSelect = { submitSearch(itemText) },
+                                onFillQuery = {
+                                    query = "$itemText "
+                                    showSuggestions = true
+                                    viewModel.onSearchQueryChanged(query)
                                 }
-                            }
+                            )
                         }
                     }
-                }
-
-                when {
-                    isLoading && searchResults.isEmpty() -> {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    !hasSearched && searchResults.isEmpty() -> {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                        ) {
+                } else if (showSuggestions && query.isBlank() && searchHistory.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .imePadding(),
+                        contentPadding = PaddingValues(vertical = 4.dp)
+                    ) {
+                        item {
                             QuickSuggestionsRow(
                                 suggestions = quickSuggestions,
                                 onSelect = { submitSearch(it) }
                             )
+                        }
+                        items(searchHistory, key = { it }) { historyItem ->
+                            SuggestionRowItem(
+                                suggestion = historyItem,
+                                typedQuery = "",
+                                isHistory = true,
+                                onSelect = { submitSearch(historyItem) },
+                                onFillQuery = {
+                                    query = "$historyItem "
+                                    showSuggestions = true
+                                    viewModel.onSearchQueryChanged(query)
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    searchError?.let { errorMsg ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = sidePadding, vertical = 8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = errorMsg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (query.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = { submitSearch() },
+                                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(24.dp))
+                                    ) {
+                                        Text("Coba Lagi")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    when {
+                        isLoading && searchResults.isEmpty() -> {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        !hasSearched && searchResults.isEmpty() -> {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            ) {
+                                QuickSuggestionsRow(
+                                    suggestions = quickSuggestions,
+                                    onSelect = { submitSearch(it) }
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Search,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(48.dp)
+                                        )
+                                        Text(
+                                            text = "Ketik kata kunci di atas untuk mencari video YouTube secara langsung.",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        hasSearched && searchResults.isEmpty() && !isLoading -> {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -275,63 +344,68 @@ fun SearchScreen(
                                     .padding(32.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Search,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(48.dp)
+                                Text(
+                                    text = "Tidak ada video ditemukan untuk \"$lastQuery\".",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                        useGrid -> {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 280.dp),
+                                state = resultsGridState,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .testTag("search_results_list"),
+                                contentPadding = PaddingValues(
+                                    start = sidePadding,
+                                    end = sidePadding,
+                                    bottom = 24.dp
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    QuickSuggestionsRow(
+                                        suggestions = quickSuggestions,
+                                        onSelect = { submitSearch(it) }
                                     )
-                                    Text(
-                                        text = "Ketik kata kunci di atas untuk mencari video YouTube secara langsung.",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.secondary,
-                                        textAlign = TextAlign.Center
+                                }
+                                gridItems(searchResults, key = { it.id }) { video ->
+                                    VideoCardItem(
+                                        video = video,
+                                        isGridCard = true,
+                                        onClick = { onVideoSelected(video) }
                                     )
                                 }
                             }
                         }
-                    }
-                    hasSearched && searchResults.isEmpty() && !isLoading -> {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Tidak ada video ditemukan untuk \"$lastQuery\".",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.secondary,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                    else -> {
-                        LazyColumn(
-                            state = resultsListState,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .testTag("search_results_list"),
-                            contentPadding = PaddingValues(bottom = 24.dp)
-                        ) {
-                            item {
-                                QuickSuggestionsRow(
-                                    suggestions = quickSuggestions,
-                                    onSelect = { submitSearch(it) }
-                                )
-                            }
-                            items(searchResults, key = { it.id }) { video ->
-                                VideoCardItem(
-                                    video = video,
-                                    onClick = { onVideoSelected(video) }
-                                )
+                        else -> {
+                            LazyColumn(
+                                state = resultsListState,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .testTag("search_results_list"),
+                                contentPadding = PaddingValues(bottom = 24.dp)
+                            ) {
+                                item {
+                                    QuickSuggestionsRow(
+                                        suggestions = quickSuggestions,
+                                        onSelect = { submitSearch(it) }
+                                    )
+                                }
+                                items(searchResults, key = { it.id }) { video ->
+                                    VideoCardItem(
+                                        video = video,
+                                        isGridCard = false,
+                                        onClick = { onVideoSelected(video) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -356,7 +430,8 @@ private fun QuickSuggestionsRow(
         items(suggestions) { suggestion ->
             SuggestionChip(
                 onClick = { onSelect(suggestion) },
-                label = { Text(suggestion) }
+                label = { Text(suggestion) },
+                modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.05f)
             )
         }
     }
@@ -388,6 +463,7 @@ private fun SuggestionRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), scaleOnFocus = 1.01f)
             .clickable(onClick = onSelect)
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .testTag("suggestion_item_$suggestion"),
@@ -409,7 +485,9 @@ private fun SuggestionRowItem(
         )
         IconButton(
             onClick = onFillQuery,
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier
+                .size(48.dp)
+                .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.06f)
         ) {
             Icon(
                 imageVector = Icons.Default.NorthWest,

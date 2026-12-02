@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.StreamTube" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.StreamTube" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:colorPrimary">@color/streamtube_red</item>
+        <item name="android:windowAllowReturnTransitionOverlap">true</item>
+        <item name="android:windowAllowEnterTransitionOverlap">true</item>
+    </style>
 </resources>
