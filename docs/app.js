@@ -107,6 +107,23 @@ function escapeHtml(text) {
   return div.innerHTML;
 }
 
+function isSafeVideoId(id) {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(id.trim());
+}
+
+function sanitizeHttpsUrl(rawUrl, fallback = '') {
+  if (!rawUrl || typeof rawUrl !== 'string') return fallback;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch {
+    // invalid URL
+  }
+  return fallback;
+}
+
 function extractYouTubeVideoId(input) {
   const trimmed = (input || '').trim();
   if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
@@ -225,12 +242,12 @@ async function fetchFromPiped(query) {
         .filter((it) => (it.url || '').includes('/watch?v='))
         .map((it) => {
           const id = (it.url || '').split('v=')[1]?.slice(0, 11);
-          if (!id) return null;
+          if (!isSafeVideoId(id)) return null;
           return {
             id,
             title: it.title || 'Untitled',
             description: it.shortDescription || '',
-            thumbnailUrl: it.thumbnail || `https://img.youtube.com/vi/${id}/hqdefault.jpg`,
+            thumbnailUrl: sanitizeHttpsUrl(it.thumbnail, `https://img.youtube.com/vi/${id}/hqdefault.jpg`),
             channelTitle: it.uploaderName || 'YouTube Channel',
             publishedAt: it.uploadedDate || 'Recently',
             viewCount: it.views ? formatCount(it.views) : 'YouTube',
@@ -315,30 +332,38 @@ async function loadFeed(queryOverride = null) {
 }
 
 function fetchSuggestionsJsonp(query) {
-  const q = (query || '').trim();
+  const q = (query || '').trim().slice(0, 120);
   if (!q) {
     state.suggestions = [];
     renderSuggestions();
     return;
   }
-  const cbName = `ytSuggest_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const cbName = `ytSuggest_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
   const script = document.createElement('script');
+  let finished = false;
+  const cleanup = () => {
+    if (finished) return;
+    finished = true;
+    delete window[cbName];
+    script.remove();
+  };
+  const timeout = setTimeout(cleanup, 5000);
   window[cbName] = (payload) => {
+    clearTimeout(timeout);
     try {
       const items = Array.isArray(payload?.[1])
-        ? payload[1].map((entry) => (Array.isArray(entry) ? entry[0] : entry)).filter(Boolean)
+        ? payload[1].map((entry) => (Array.isArray(entry) ? String(entry[0]) : String(entry))).filter(Boolean)
         : [];
       state.suggestions = items.slice(0, 8);
       renderSuggestions();
     } finally {
-      delete window[cbName];
-      script.remove();
+      cleanup();
     }
   };
   script.src = `https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&q=${encodeURIComponent(q)}&callback=${cbName}`;
   script.onerror = () => {
-    delete window[cbName];
-    script.remove();
+    clearTimeout(timeout);
+    cleanup();
   };
   document.body.appendChild(script);
 }
@@ -404,10 +429,16 @@ function renderVideoCards(container, list) {
   }
 
   container.innerHTML = list
-    .map((video) => `
+    .filter((video) => isSafeVideoId(video?.id))
+    .map((video) => {
+      const safeThumb = sanitizeHttpsUrl(
+        video.thumbnailUrl,
+        `https://img.youtube.com/vi/${encodeURIComponent(video.id)}/hqdefault.jpg`
+      );
+      return `
       <article class="video-card" tabindex="0" data-video-id="${escapeHtml(video.id)}">
         <div class="thumb-wrap">
-          <img src="${escapeHtml(video.thumbnailUrl)}" alt="${escapeHtml(video.title)}" loading="lazy" />
+          <img src="${escapeHtml(safeThumb)}" alt="${escapeHtml(video.title)}" loading="lazy" />
           ${video.duration ? `<span class="duration-badge">${escapeHtml(video.duration)}</span>` : ''}
         </div>
         <div class="card-meta">
@@ -418,7 +449,8 @@ function renderVideoCards(container, list) {
           </div>
         </div>
       </article>
-    `)
+    `;
+    })
     .join('');
 
   container.querySelectorAll('.video-card').forEach((card) => {
@@ -483,6 +515,7 @@ async function fetchVideoComments(videoId) {
 }
 
 async function openPlayer(video) {
+  if (!video || !isSafeVideoId(video.id)) return;
   state.selectedVideo = video;
   state.comments = [];
   window.location.hash = `watch=${encodeURIComponent(video.id)}`;
@@ -496,10 +529,13 @@ async function openPlayer(video) {
 
 function renderPlayer() {
   const video = state.selectedVideo;
-  if (!video) return;
+  if (!video || !isSafeVideoId(video.id)) return;
   const isLiked = state.likedIds.includes(video.id);
   const isSaved = state.savedIds.includes(video.id);
-  const embedSrc = `${state.playerHost}/embed/${encodeURIComponent(video.id)}?autoplay=1&rel=0&modestbranding=1&playsinline=1`;
+  const safeHost = state.playerHost === 'https://www.youtube.com'
+    ? 'https://www.youtube.com'
+    : 'https://www.youtube-nocookie.com';
+  const embedSrc = `${safeHost}/embed/${encodeURIComponent(video.id)}?autoplay=1&rel=0&modestbranding=1&playsinline=1`;
 
   const container = document.getElementById('view-player');
   container.innerHTML = `
@@ -624,15 +660,18 @@ function renderPlayerComments() {
     return;
   }
   box.innerHTML = state.comments
-    .map((c) => `
+    .map((c) => {
+      const safeAvatar = sanitizeHttpsUrl(c.avatar, './icon.svg');
+      return `
       <div class="comment-row">
-        <img class="comment-avatar" src="${escapeHtml(c.avatar)}" alt="${escapeHtml(c.author)}" />
+        <img class="comment-avatar" src="${escapeHtml(safeAvatar)}" alt="${escapeHtml(c.author)}" />
         <div>
           <div style="font-size: 0.84rem; font-weight: 600;">${escapeHtml(c.author)} <span class="card-sub">${escapeHtml(c.date)}</span></div>
           <div style="font-size: 0.88rem; margin-top: 3px; line-height: 1.4;">${escapeHtml(c.text)}</div>
         </div>
       </div>
-    `)
+    `;
+    })
     .join('');
 }
 

@@ -70,18 +70,22 @@ class AppUpdateChecker {
                     }
                 }
 
+                val safeHtmlUrl = sanitizeGitHubUrl(htmlUrl)
+                    ?: "https://github.com/$owner/$repo/releases/latest"
+                val safeDownloadUrl = sanitizeGitHubUrl(apkUrl) ?: safeHtmlUrl
+
                 Result.success(
                     AppUpdateInfo(
                         versionCode = remoteVersionCode,
                         versionName = releaseName,
                         releaseNotes = releaseNotes,
-                        downloadUrl = apkUrl.ifBlank { htmlUrl },
-                        releasePageUrl = htmlUrl
+                        downloadUrl = safeDownloadUrl,
+                        releasePageUrl = safeHtmlUrl
                     )
                 )
             }
         } catch (e: Exception) {
-            Log.e("AppUpdateChecker", "Update check failed: ${e.message}", e)
+            Log.e("AppUpdateChecker", "Update check failed: ${e.javaClass.simpleName}")
             Result.failure(e)
         }
     }
@@ -95,5 +99,28 @@ class AppUpdateChecker {
     companion object {
         const val GITHUB_OWNER = "achmadriandi"
         const val GITHUB_REPO = "Streamtube"
+
+        private val TRUSTED_GITHUB_HOSTS = setOf(
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com"
+        )
+
+        fun sanitizeGitHubUrl(rawUrl: String?): String? {
+            if (rawUrl.isNullOrBlank()) return null
+            return try {
+                val uri = android.net.Uri.parse(rawUrl.trim())
+                val scheme = uri.scheme?.lowercase()
+                val host = uri.host?.lowercase()
+                if (scheme == "https" && host != null && TRUSTED_GITHUB_HOSTS.contains(host)) {
+                    rawUrl.trim()
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }

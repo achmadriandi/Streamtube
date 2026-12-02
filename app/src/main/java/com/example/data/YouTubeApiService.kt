@@ -34,6 +34,7 @@ interface YouTubeApiService {
     suspend fun getCommentThreads(
         @Query("part") part: String = "snippet",
         @Query("videoId") videoId: String,
+        @Query("textFormat") textFormat: String = "plainText",
         @Query("maxResults") maxResults: Int = 20,
         @Query("key") apiKey: String
     ): CommentThreadsResponse

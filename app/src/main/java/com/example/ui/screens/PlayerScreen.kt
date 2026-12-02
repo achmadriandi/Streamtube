@@ -74,7 +74,42 @@ private class YouTubePlayerBridge(
     }
 }
 
+private val SAFE_VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
+
+private fun sanitizeVideoId(rawId: String): String {
+    val trimmed = rawId.trim()
+    return if (SAFE_VIDEO_ID_REGEX.matches(trimmed)) trimmed else ""
+}
+
+private fun isAllowedWebViewUrl(urlString: String): Boolean {
+    if (urlString == "about:blank") return true
+    return try {
+        val uri = Uri.parse(urlString)
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase() ?: return false
+        if (scheme != "https") return false
+        host == "youtube.com" ||
+            host.endsWith(".youtube.com") ||
+            host == "youtube-nocookie.com" ||
+            host.endsWith(".youtube-nocookie.com") ||
+            host == "youtu.be" ||
+            host == "googlevideo.com" ||
+            host.endsWith(".googlevideo.com") ||
+            host == "ytimg.com" ||
+            host.endsWith(".ytimg.com") ||
+            host == "accounts.google.com" ||
+            host == "gstatic.com" ||
+            host.endsWith(".gstatic.com")
+    } catch (_: Exception) {
+        false
+    }
+}
+
 private fun buildYouTubeEmbedHtml(videoId: String, appOrigin: String): String {
+    val safeVideoId = sanitizeVideoId(videoId)
+    val safeOrigin = Uri.encode(appOrigin).takeIf { appOrigin.startsWith("https://") }
+        ?.let { appOrigin }
+        ?: "https://localhost"
     return """
         <!DOCTYPE html>
         <html>
@@ -110,14 +145,14 @@ private fun buildYouTubeEmbedHtml(videoId: String, appOrigin: String): String {
                 function onYouTubeIframeAPIReady() {
                     player = new YT.Player('player', {
                         host: 'https://www.youtube-nocookie.com',
-                        videoId: '$videoId',
+                        videoId: '$safeVideoId',
                         playerVars: {
                             'autoplay': 1,
                             'playsinline': 1,
                             'rel': 0,
                             'modestbranding': 1,
                             'fs': 1,
-                            'origin': '$appOrigin'
+                            'origin': '$safeOrigin'
                         },
                         events: {
                             'onReady': function(event) {
@@ -147,6 +182,7 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val isTv = LocalIsTvDevice.current
+    val safeVideoId = remember(video.id) { sanitizeVideoId(video.id) }
     val likedVideos by viewModel.likedVideos.collectAsState()
     val watchLater by viewModel.watchLater.collectAsState()
     val comments by viewModel.comments.collectAsState()
@@ -270,8 +306,18 @@ fun PlayerScreen(
                                     settings.loadWithOverviewMode = true
                                     settings.useWideViewPort = true
                                     settings.mediaPlaybackRequiresUserGesture = false
-                                    settings.allowContentAccess = true
-                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowFileAccessFromFileURLs = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowUniversalAccessFromFileURLs = false
+                                    @Suppress("DEPRECATION")
+                                    settings.setGeolocationEnabled(false)
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        settings.safeBrowsingEnabled = true
+                                    }
                                     settings.userAgentString = settings.userAgentString
                                         .replace("; wv", "")
                                         .replace("Version/4.0 ", "")
@@ -297,13 +343,7 @@ fun PlayerScreen(
                                             request: WebResourceRequest?
                                         ): Boolean {
                                             val url = request?.url?.toString().orEmpty()
-                                            if (url.startsWith("intent://") ||
-                                                url.startsWith("vnd.youtube:") ||
-                                                url.startsWith("market://")
-                                            ) {
-                                                return true
-                                            }
-                                            return false
+                                            return !isAllowedWebViewUrl(url)
                                         }
 
                                         override fun onRenderProcessGone(
@@ -336,31 +376,33 @@ fun PlayerScreen(
                                     webViewRef = this
                                     activeWebView = this
                                     loadedMode = useWebPlayerMode
-                                    if (useWebPlayerMode) {
-                                        loadUrl("https://m.youtube.com/watch?v=${video.id}")
-                                    } else {
-                                        loadDataWithBaseURL(
-                                            appOrigin,
-                                            buildYouTubeEmbedHtml(video.id, appOrigin),
-                                            "text/html",
-                                            "UTF-8",
-                                            null
-                                        )
+                                    if (safeVideoId.isNotEmpty()) {
+                                        if (useWebPlayerMode) {
+                                            loadUrl("https://m.youtube.com/watch?v=$safeVideoId")
+                                        } else {
+                                            loadDataWithBaseURL(
+                                                appOrigin,
+                                                buildYouTubeEmbedHtml(safeVideoId, appOrigin),
+                                                "text/html",
+                                                "UTF-8",
+                                                null
+                                            )
+                                        }
                                     }
                                 }
                             },
                             update = { webView ->
                                 activeWebView = webView
-                                if (loadedMode != useWebPlayerMode) {
+                                if (loadedMode != useWebPlayerMode && safeVideoId.isNotEmpty()) {
                                     loadedMode = useWebPlayerMode
                                     val appOrigin = "https://${webView.context.packageName}"
                                     webView.stopLoading()
                                     if (useWebPlayerMode) {
-                                        webView.loadUrl("https://m.youtube.com/watch?v=${video.id}")
+                                        webView.loadUrl("https://m.youtube.com/watch?v=$safeVideoId")
                                     } else {
                                         webView.loadDataWithBaseURL(
                                             appOrigin,
-                                            buildYouTubeEmbedHtml(video.id, appOrigin),
+                                            buildYouTubeEmbedHtml(safeVideoId, appOrigin),
                                             "text/html",
                                             "UTF-8",
                                             null

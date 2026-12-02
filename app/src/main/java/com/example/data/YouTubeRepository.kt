@@ -7,7 +7,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.logging.HttpLoggingInterceptor
 import org.json.JSONArray
 import org.json.JSONObject
 import retrofit2.HttpException
@@ -22,9 +21,6 @@ class YouTubeRepository {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
-        .addInterceptor(HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
-        })
         .build()
 
     private val retrofit = Retrofit.Builder()
@@ -207,9 +203,10 @@ class YouTubeRepository {
     }
 
     suspend fun getComments(videoId: String, apiKey: String): List<CommentModel> {
+        val safeVideoId = sanitizeVideoId(videoId) ?: return fallbackComments
         if (apiKey.isBlank()) return fallbackComments
         return try {
-            val resp = apiService.getCommentThreads(videoId = videoId, apiKey = apiKey)
+            val resp = apiService.getCommentThreads(videoId = safeVideoId, apiKey = apiKey)
             val items = resp.items
             if (items.isNullOrEmpty()) return fallbackComments
             items.mapNotNull { thread ->
@@ -217,14 +214,15 @@ class YouTubeRepository {
                 CommentModel(
                     id = "${commentSnippet.authorDisplayName}_${commentSnippet.textDisplay.hashCode()}",
                     authorName = commentSnippet.authorDisplayName ?: "Anonymous",
-                    authorAvatarUrl = commentSnippet.authorProfileImageUrl ?: "https://picsum.photos/seed/user/100",
+                    authorAvatarUrl = sanitizeHttpsUrl(commentSnippet.authorProfileImageUrl)
+                        ?: "https://picsum.photos/seed/user/100",
                     text = commentSnippet.textDisplay ?: "",
                     publishedAt = commentSnippet.publishedAt ?: "Recently",
                     likes = commentSnippet.likeCount ?: 0
                 )
             }
         } catch (e: Exception) {
-            Log.e("YouTubeRepo", "Error fetching comments: ${e.message}", e)
+            Log.e("YouTubeRepo", "Error fetching comments: ${e.javaClass.simpleName}")
             fallbackComments
         }
     }
@@ -410,7 +408,7 @@ class YouTubeRepository {
     }
 
     private fun extractVideoModel(renderer: JSONObject): VideoModel? {
-        val videoId = renderer.optString("videoId").takeIf { it.isNotBlank() } ?: return null
+        val videoId = sanitizeVideoId(renderer.optString("videoId")) ?: return null
         val title = readTextField(renderer.optJSONObject("title")).ifBlank { return null }
 
         val channel = readTextField(renderer.optJSONObject("ownerText"))
@@ -439,13 +437,12 @@ class YouTubeRepository {
         }
 
         val thumbs = renderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-        val thumbUrl = if (thumbs != null && thumbs.length() > 0) {
+        val rawThumbUrl = if (thumbs != null && thumbs.length() > 0) {
             thumbs.optJSONObject(thumbs.length() - 1)?.optString("url")
-                ?.takeIf { it.isNotBlank() }
-                ?: "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
         } else {
-            "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
+            null
         }
+        val thumbUrl = sanitizeHttpsUrl(rawThumbUrl) ?: "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
 
         return VideoModel(
             id = videoId,
@@ -474,16 +471,17 @@ class YouTubeRepository {
 
     private fun mapApiItemsToVideos(items: List<VideoItemResponse>): List<VideoModel> {
         return items.mapNotNull { item ->
-            val id = item.id ?: return@mapNotNull null
+            val id = sanitizeVideoId(item.id) ?: return@mapNotNull null
             val snippet = item.snippet ?: return@mapNotNull null
             val stats = item.statistics
+            val thumbUrl = sanitizeHttpsUrl(
+                snippet.thumbnails?.high?.url ?: snippet.thumbnails?.medium?.url
+            ) ?: "https://img.youtube.com/vi/$id/hqdefault.jpg"
             VideoModel(
                 id = id,
                 title = snippet.title ?: "Untitled",
                 description = snippet.description ?: "",
-                thumbnailUrl = snippet.thumbnails?.high?.url
-                    ?: snippet.thumbnails?.medium?.url
-                    ?: "https://img.youtube.com/vi/$id/hqdefault.jpg",
+                thumbnailUrl = thumbUrl,
                 channelTitle = snippet.channelTitle ?: "Unknown Channel",
                 publishedAt = snippet.publishedAt ?: "",
                 viewCount = formatViewCount(stats?.viewCount),
@@ -491,6 +489,22 @@ class YouTubeRepository {
                 duration = formatIsoDuration(item.contentDetails?.duration)
             )
         }
+    }
+
+    private fun sanitizeVideoId(rawId: String?): String? {
+        val trimmed = rawId?.trim().orEmpty()
+        return if (VIDEO_ID_REGEX.matches(trimmed)) trimmed else null
+    }
+
+    private fun sanitizeHttpsUrl(rawUrl: String?): String? {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val normalized = if (trimmed.startsWith("http://")) {
+            "https://" + trimmed.removePrefix("http://")
+        } else {
+            trimmed
+        }
+        return if (normalized.startsWith("https://")) normalized else null
     }
 
     private fun formatIsoDuration(iso: String?): String {
@@ -535,6 +549,7 @@ class YouTubeRepository {
     }
 
     companion object {
+        private val VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     }

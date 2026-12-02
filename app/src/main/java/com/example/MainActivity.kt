@@ -71,7 +71,9 @@ class MainActivity : ComponentActivity() {
                                 Button(
                                     onClick = {
                                         viewModel.dismissUpdateDialog()
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl))
+                                        val safeUrl = com.example.data.AppUpdateChecker.sanitizeGitHubUrl(update.downloadUrl)
+                                            ?: "https://github.com/achmadriandi/Streamtube/releases/latest"
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
                                         context.startActivity(intent)
                                     },
                                     modifier = Modifier
