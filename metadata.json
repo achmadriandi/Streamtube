@@ -1,0 +1,6 @@
+{
+  "name": "StreamTube",
+  "description": "A modern YouTube frontend client for streaming videos, searching, browsing trending, and playing content in real-time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
