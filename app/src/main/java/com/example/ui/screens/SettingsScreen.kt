@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -8,13 +10,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
@@ -33,7 +40,11 @@ fun SettingsScreen(
     val updateStatusMessage by viewModel.updateStatusMessage.collectAsState()
     var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
     var savedMessage by remember { mutableStateOf(false) }
+    var webLinkCopied by remember { mutableStateOf(false) }
     val isTv = LocalIsTvDevice.current
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val webAppUrl = "https://achmadriandi.github.io/Streamtube/"
 
     Scaffold(
         topBar = {
@@ -179,6 +190,75 @@ fun SettingsScreen(
                         updateStatusMessage?.let { msg ->
                             Text(
                                 text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(imageVector = Icons.Default.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Versi Web (Browser / iPhone / PC)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Text(
+                            text = "Akses StreamTube langsung lewat browser tanpa instalasi (mendukung iPhone Safari, laptop, dan tablet):\n$webAppUrl",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(webAppUrl))
+                                    webLinkCopied = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(24.dp), scaleOnFocus = 1.02f)
+                                    .testTag("copy_web_link_button")
+                            ) {
+                                Icon(imageVector = Icons.Default.ContentCopy, contentDescription = "Salin Link", modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Salin Link")
+                            }
+
+                            Button(
+                                onClick = {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(webAppUrl))
+                                    context.startActivity(intent)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(24.dp), scaleOnFocus = 1.02f)
+                                    .testTag("open_web_link_button")
+                            ) {
+                                Text("Buka Web")
+                            }
+                        }
+
+                        if (webLinkCopied) {
+                            Text(
+                                text = "Link web berhasil disalin!",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
