@@ -2,6 +2,8 @@ package com.example.data
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -89,32 +91,52 @@ class YouTubeRepository {
         )
     )
 
-    private val fallbackComments = listOf(
-        CommentModel(
-            id = "c1",
-            authorName = "Alex Developer",
-            authorAvatarUrl = "https://picsum.photos/seed/alex/100",
-            text = "Stream ini mantap sekali! Kualitas videonya jernih.",
-            publishedAt = "2 hours ago",
-            likes = 342
-        ),
-        CommentModel(
-            id = "c2",
-            authorName = "Sarah Connor",
-            authorAvatarUrl = "https://picsum.photos/seed/sarah/100",
-            text = "Sudah diputar berulang kali minggu ini, tetap asik.",
-            publishedAt = "1 day ago",
-            likes = 1205
-        ),
-        CommentModel(
-            id = "c3",
-            authorName = "TechEnthusiast",
-            authorAvatarUrl = "https://picsum.photos/seed/tech/100",
-            text = "Pemutar videonya responsif dan lancar.",
-            publishedAt = "3 days ago",
-            likes = 89
+    suspend fun getPersonalizedHomeFeed(
+        behaviorQueries: List<String>,
+        apiKey: String
+    ): VideoFetchResult = coroutineScope {
+        val cleanedQueries = behaviorQueries
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .take(2)
+
+        if (cleanedQueries.isEmpty()) {
+            return@coroutineScope getTrendingVideos(apiKey)
+        }
+
+        val primaryDeferred = async { searchVideos(cleanedQueries[0], apiKey) }
+        val secondaryDeferred = if (cleanedQueries.size > 1) {
+            async { searchVideos(cleanedQueries[1], apiKey) }
+        } else {
+            null
+        }
+        val trendingDeferred = async { getTrendingVideos(apiKey) }
+
+        val primaryResult = primaryDeferred.await()
+        val secondaryResult = secondaryDeferred?.await()
+        val trendingResult = trendingDeferred.await()
+
+        val combined = LinkedHashMap<String, VideoModel>()
+        primaryResult.videos.forEach { combined.putIfAbsent(it.id, it) }
+        secondaryResult?.videos?.forEach { combined.putIfAbsent(it.id, it) }
+        trendingResult.videos.forEach { combined.putIfAbsent(it.id, it) }
+
+        if (combined.isEmpty()) {
+            return@coroutineScope trendingResult
+        }
+
+        val errorMsg = if (primaryResult.videos.isEmpty() && secondaryResult?.videos.isNullOrEmpty()) {
+            primaryResult.errorMessage ?: trendingResult.errorMessage
+        } else {
+            null
+        }
+
+        VideoFetchResult(
+            videos = combined.values.toList(),
+            errorMessage = errorMsg
         )
-    )
+    }
 
     suspend fun getTrendingVideos(apiKey: String): VideoFetchResult {
         if (apiKey.isNotBlank()) {
@@ -126,7 +148,7 @@ class YouTubeRepository {
                     return VideoFetchResult(videos = mapApiItemsToVideos(items))
                 }
             } catch (e: Exception) {
-                Log.e("YouTubeRepo", "API v3 trending error: ${e.message}", e)
+                Log.e("YouTubeRepo", "API v3 trending error: ${e.javaClass.simpleName}")
                 val liveFallback = browseTrendingInnerTube()
                 if (liveFallback.isNotEmpty()) {
                     return VideoFetchResult(
@@ -176,7 +198,7 @@ class YouTubeRepository {
                 val detailsItems = detailsResp.items.orEmpty()
                 return VideoFetchResult(videos = mapApiItemsToVideos(detailsItems))
             } catch (e: Exception) {
-                Log.e("YouTubeRepo", "API v3 search error: ${e.message}", e)
+                Log.e("YouTubeRepo", "API v3 search error: ${e.javaClass.simpleName}")
                 val liveResults = searchLivePublic(trimmedQuery)
                 if (liveResults.isNotEmpty()) {
                     return VideoFetchResult(
@@ -200,31 +222,6 @@ class YouTubeRepository {
             videos = emptyList(),
             errorMessage = "Gagal memuat hasil pencarian dari YouTube. Periksa koneksi internet Anda atau tambahkan YouTube Data API v3 Key di Settings."
         )
-    }
-
-    suspend fun getComments(videoId: String, apiKey: String): List<CommentModel> {
-        val safeVideoId = sanitizeVideoId(videoId) ?: return fallbackComments
-        if (apiKey.isBlank()) return fallbackComments
-        return try {
-            val resp = apiService.getCommentThreads(videoId = safeVideoId, apiKey = apiKey)
-            val items = resp.items
-            if (items.isNullOrEmpty()) return fallbackComments
-            items.mapNotNull { thread ->
-                val commentSnippet = thread.snippet?.topLevelComment?.snippet ?: return@mapNotNull null
-                CommentModel(
-                    id = "${commentSnippet.authorDisplayName}_${commentSnippet.textDisplay.hashCode()}",
-                    authorName = commentSnippet.authorDisplayName ?: "Anonymous",
-                    authorAvatarUrl = sanitizeHttpsUrl(commentSnippet.authorProfileImageUrl)
-                        ?: "https://picsum.photos/seed/user/100",
-                    text = commentSnippet.textDisplay ?: "",
-                    publishedAt = commentSnippet.publishedAt ?: "Recently",
-                    likes = commentSnippet.likeCount ?: 0
-                )
-            }
-        } catch (e: Exception) {
-            Log.e("YouTubeRepo", "Error fetching comments: ${e.javaClass.simpleName}")
-            fallbackComments
-        }
     }
 
     suspend fun getSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
@@ -254,7 +251,7 @@ class YouTubeRepository {
                 list
             }
         } catch (e: Exception) {
-            Log.e("YouTubeRepo", "Error fetching search suggestions: ${e.message}", e)
+            Log.e("YouTubeRepo", "Error fetching search suggestions: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
@@ -301,7 +298,7 @@ class YouTubeRepository {
                 parseVideoRenderersFromJson(root)
             }
         } catch (e: Exception) {
-            Log.e("YouTubeRepo", "InnerTube search failed: ${e.message}", e)
+            Log.e("YouTubeRepo", "InnerTube search failed: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
@@ -338,7 +335,7 @@ class YouTubeRepository {
                 parseVideoRenderersFromJson(JSONObject(body))
             }
         } catch (e: Exception) {
-            Log.e("YouTubeRepo", "InnerTube browse failed: ${e.message}", e)
+            Log.e("YouTubeRepo", "InnerTube browse failed: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
@@ -366,7 +363,7 @@ class YouTubeRepository {
                 parseVideoRenderersFromJson(JSONObject(jsonStr))
             }
         } catch (e: Exception) {
-            Log.e("YouTubeRepo", "Web HTML search failed: ${e.message}", e)
+            Log.e("YouTubeRepo", "Web HTML search failed: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
@@ -544,7 +541,7 @@ class YouTubeRepository {
         return if (e is HttpException) {
             "HTTP ${e.code()}"
         } else {
-            e.localizedMessage ?: "Network error"
+            "Network error"
         }
     }
 

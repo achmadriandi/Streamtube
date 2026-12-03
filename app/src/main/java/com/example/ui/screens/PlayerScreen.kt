@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.BookmarkAdded
 import androidx.compose.material3.*
@@ -59,18 +60,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
-import com.example.data.CommentModel
 import com.example.data.VideoModel
 import com.example.ui.util.LocalIsTvDevice
 import com.example.ui.util.tvFocusHighlight
 import com.example.viewmodel.YouTubeViewModel
 
 private class YouTubePlayerBridge(
-    private val onErrorCallback: (Int) -> Unit
+    private val onErrorCallback: (Int) -> Unit,
+    private val onEndedCallback: () -> Unit
 ) {
     @JavascriptInterface
     fun onEmbedError(errorCode: Int) {
         onErrorCallback(errorCode)
+    }
+
+    @JavascriptInterface
+    fun onVideoEnded() {
+        onEndedCallback()
     }
 }
 
@@ -126,12 +132,24 @@ private fun buildYouTubeEmbedHtml(videoId: String, appOrigin: String): String {
             <script>
                 var player;
                 var fallbackTriggered = false;
+                var endedNotified = false;
+                var initialUnmuteApplied = false;
                 function triggerFallback(code) {
                     if (fallbackTriggered) return;
                     fallbackTriggered = true;
                     if (window.AndroidBridge && window.AndroidBridge.onEmbedError) {
                         window.AndroidBridge.onEmbedError(code);
                     }
+                }
+                function ensureUnmuted(target) {
+                    try {
+                        if (target && typeof target.unMute === 'function') {
+                            target.unMute();
+                        }
+                        if (target && typeof target.setVolume === 'function') {
+                            target.setVolume(100);
+                        }
+                    } catch (e) {}
                 }
                 function togglePlayPause() {
                     if (player && typeof player.getPlayerState === 'function') {
@@ -148,6 +166,7 @@ private fun buildYouTubeEmbedHtml(videoId: String, appOrigin: String): String {
                         videoId: '$safeVideoId',
                         playerVars: {
                             'autoplay': 1,
+                            'mute': 0,
                             'playsinline': 1,
                             'rel': 0,
                             'modestbranding': 1,
@@ -156,7 +175,26 @@ private fun buildYouTubeEmbedHtml(videoId: String, appOrigin: String): String {
                         },
                         events: {
                             'onReady': function(event) {
+                                ensureUnmuted(event.target);
                                 event.target.playVideo();
+                            },
+                            'onStateChange': function(event) {
+                                if (event.data === 1 && !initialUnmuteApplied) {
+                                    initialUnmuteApplied = true;
+                                    try {
+                                        if (typeof event.target.isMuted === 'function' && event.target.isMuted()) {
+                                            event.target.unMute();
+                                        }
+                                        if (typeof event.target.getVolume === 'function' && event.target.getVolume() === 0) {
+                                            event.target.setVolume(100);
+                                        }
+                                    } catch (e) {}
+                                } else if (event.data === 0 && !endedNotified) {
+                                    endedNotified = true;
+                                    if (window.AndroidBridge && window.AndroidBridge.onVideoEnded) {
+                                        window.AndroidBridge.onVideoEnded();
+                                    }
+                                }
                             },
                             'onError': function(event) {
                                 if (event.data === 100 || event.data === 101 || event.data === 150 || event.data === 152 || event.data === 153) {
@@ -185,7 +223,9 @@ fun PlayerScreen(
     val safeVideoId = remember(video.id) { sanitizeVideoId(video.id) }
     val likedVideos by viewModel.likedVideos.collectAsState()
     val watchLater by viewModel.watchLater.collectAsState()
-    val comments by viewModel.comments.collectAsState()
+    val upNextVideos by viewModel.upNextVideos.collectAsState()
+    val autoPlayEnabled by viewModel.autoPlayEnabled.collectAsState()
+    val currentAutoPlayEnabled by rememberUpdatedState(autoPlayEnabled)
 
     val isLiked = likedVideos.contains(video.id)
     val isSaved = watchLater.contains(video.id)
@@ -195,14 +235,14 @@ fun PlayerScreen(
     var useWebPlayerMode by remember(video.id) { mutableStateOf(false) }
     var rendererCrashed by remember(video.id) { mutableStateOf(false) }
     var reloadNonce by remember(video.id) { mutableIntStateOf(0) }
-    var isComposeFullscreen by remember(video.id) { mutableStateOf(false) }
+    var isComposeFullscreen by remember { mutableStateOf(false) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
 
     fun togglePlaybackInWebView() {
         activeWebView?.evaluateJavascript(
-            "if (typeof togglePlayPause === 'function') { togglePlayPause(); } else { var v = document.querySelector('video'); if (v) { if (v.paused) v.play(); else v.pause(); } }",
+            "if (typeof togglePlayPause === 'function') { togglePlayPause(); } else { var v = document.querySelector('video'); if (v) { v.muted = false; if (v.paused) v.play(); else v.pause(); } }",
             null
         )
     }
@@ -327,13 +367,22 @@ fun PlayerScreen(
                                     cookieManager.setAcceptThirdPartyCookies(this, true)
 
                                     addJavascriptInterface(
-                                        YouTubePlayerBridge { _ ->
-                                            Handler(Looper.getMainLooper()).post {
-                                                if (!useWebPlayerMode) {
-                                                    useWebPlayerMode = true
+                                        YouTubePlayerBridge(
+                                            onErrorCallback = { _ ->
+                                                Handler(Looper.getMainLooper()).post {
+                                                    if (!useWebPlayerMode) {
+                                                        useWebPlayerMode = true
+                                                    }
+                                                }
+                                            },
+                                            onEndedCallback = {
+                                                Handler(Looper.getMainLooper()).post {
+                                                    if (currentAutoPlayEnabled) {
+                                                        viewModel.playNextVideo()
+                                                    }
                                                 }
                                             }
-                                        },
+                                        ),
                                         "AndroidBridge"
                                     )
 
@@ -344,6 +393,16 @@ fun PlayerScreen(
                                         ): Boolean {
                                             val url = request?.url?.toString().orEmpty()
                                             return !isAllowedWebViewUrl(url)
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            super.onPageFinished(view, url)
+                                            if (useWebPlayerMode) {
+                                                view?.evaluateJavascript(
+                                                    "(function(){var v=document.querySelector('video');if(v){v.muted=false;if(v.volume===0)v.volume=1.0;}})();",
+                                                    null
+                                                )
+                                            }
                                         }
 
                                         override fun onRenderProcessGone(
@@ -422,13 +481,17 @@ fun PlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyUp &&
-                    (keyEvent.key == Key.MediaPlayPause ||
-                        keyEvent.key == Key.MediaPlay ||
-                        keyEvent.key == Key.MediaPause)
-                ) {
-                    togglePlaybackInWebView()
-                    true
+                if (keyEvent.type == KeyEventType.KeyUp) {
+                    when (keyEvent.key) {
+                        Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
+                            togglePlaybackInWebView()
+                            true
+                        }
+                        Key.MediaNext -> {
+                            viewModel.playNextVideo()
+                        }
+                        else -> false
+                    }
                 } else {
                     false
                 }
@@ -455,6 +518,19 @@ fun PlayerScreen(
                             }
                         },
                         actions = {
+                            if (upNextVideos.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { viewModel.playNextVideo() },
+                                    modifier = Modifier
+                                        .tvFocusHighlight(shape = CircleShape, scaleOnFocus = 1.08f)
+                                        .testTag("next_video_topbar_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SkipNext,
+                                        contentDescription = "Video Selanjutnya"
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = { isComposeFullscreen = true },
                                 modifier = Modifier
@@ -565,6 +641,16 @@ fun PlayerScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Play / Pause")
                                 }
+                                if (upNextVideos.isNotEmpty()) {
+                                    FilledTonalButton(
+                                        onClick = { viewModel.playNextVideo() },
+                                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(24.dp))
+                                    ) {
+                                        Icon(imageVector = Icons.Default.SkipNext, contentDescription = "Selanjutnya")
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Selanjutnya")
+                                    }
+                                }
                                 FilledTonalButton(
                                     onClick = { isComposeFullscreen = true },
                                     modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(24.dp))
@@ -587,7 +673,8 @@ fun PlayerScreen(
 
                         PlayerDetailsList(
                             video = video,
-                            comments = comments,
+                            upNextVideos = upNextVideos,
+                            autoPlayEnabled = autoPlayEnabled,
                             isLiked = isLiked,
                             isSaved = isSaved,
                             isSubscribed = isSubscribed,
@@ -597,6 +684,8 @@ fun PlayerScreen(
                                 rendererCrashed = false
                                 useWebPlayerMode = !useWebPlayerMode
                             },
+                            onToggleAutoPlay = { viewModel.toggleAutoPlay() },
+                            onSelectNextVideo = { nextVideo -> viewModel.selectVideo(nextVideo) },
                             onToggleSubscribe = { isSubscribed = !isSubscribed },
                             onToggleLike = { viewModel.toggleLike(video.id) },
                             onToggleSave = { viewModel.toggleWatchLater(video.id) },
@@ -627,7 +716,8 @@ fun PlayerScreen(
 
                         PlayerDetailsList(
                             video = video,
-                            comments = comments,
+                            upNextVideos = upNextVideos,
+                            autoPlayEnabled = autoPlayEnabled,
                             isLiked = isLiked,
                             isSaved = isSaved,
                             isSubscribed = isSubscribed,
@@ -637,6 +727,8 @@ fun PlayerScreen(
                                 rendererCrashed = false
                                 useWebPlayerMode = !useWebPlayerMode
                             },
+                            onToggleAutoPlay = { viewModel.toggleAutoPlay() },
+                            onSelectNextVideo = { nextVideo -> viewModel.selectVideo(nextVideo) },
                             onToggleSubscribe = { isSubscribed = !isSubscribed },
                             onToggleLike = { viewModel.toggleLike(video.id) },
                             onToggleSave = { viewModel.toggleWatchLater(video.id) },
@@ -682,13 +774,16 @@ fun PlayerScreen(
 @Composable
 private fun PlayerDetailsList(
     video: VideoModel,
-    comments: List<CommentModel>,
+    upNextVideos: List<VideoModel>,
+    autoPlayEnabled: Boolean,
     isLiked: Boolean,
     isSaved: Boolean,
     isSubscribed: Boolean,
     isDescriptionExpanded: Boolean,
     useWebPlayerMode: Boolean,
     onToggleMode: () -> Unit,
+    onToggleAutoPlay: () -> Unit,
+    onSelectNextVideo: (VideoModel) -> Unit,
     onToggleSubscribe: () -> Unit,
     onToggleLike: () -> Unit,
     onToggleSave: () -> Unit,
@@ -862,58 +957,112 @@ private fun PlayerDetailsList(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = "Comments (${comments.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Video Selanjutnya",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Putar Otomatis",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Switch(
+                        checked = autoPlayEnabled,
+                        onCheckedChange = { onToggleAutoPlay() },
+                        modifier = Modifier
+                            .tvFocusHighlight(shape = RoundedCornerShape(16.dp))
+                            .testTag("autoplay_switch")
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
         }
 
-        items(comments, key = { it.id }) { comment ->
-            CommentItemView(comment = comment)
+        items(upNextVideos, key = { it.id }) { nextVideo ->
+            UpNextVideoItem(
+                video = nextVideo,
+                onClick = { onSelectNextVideo(nextVideo) }
+            )
         }
     }
 }
 
 @Composable
-fun CommentItemView(comment: CommentModel) {
+private fun UpNextVideoItem(
+    video: VideoModel,
+    onClick: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp), scaleOnFocus = 1.02f)
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp)
+            .testTag("up_next_${video.id}"),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        AsyncImage(
-            model = comment.authorAvatarUrl,
-            contentDescription = comment.authorName,
+        Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape),
-            contentScale = ContentScale.Crop
-        )
-        Column(
-            modifier = Modifier.weight(1f)
+                .width(128.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.Black)
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = comment.authorName,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = comment.publishedAt.take(10),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
+            AsyncImage(
+                model = video.thumbnailUrl,
+                contentDescription = video.title,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+            if (video.duration.isNotBlank()) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.8f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                ) {
+                    Text(
+                        text = video.duration,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
             }
-            Spacer(modifier = Modifier.height(2.dp))
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
             Text(
-                text = comment.text,
-                style = MaterialTheme.typography.bodyMedium
+                text = video.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${video.channelTitle} • ${video.viewCount}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

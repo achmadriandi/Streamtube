@@ -29,13 +29,4 @@ interface YouTubeApiService {
         @Query("id") videoId: String,
         @Query("key") apiKey: String
     ): YouTubeVideosResponse
-
-    @GET("youtube/v3/commentThreads")
-    suspend fun getCommentThreads(
-        @Query("part") part: String = "snippet",
-        @Query("videoId") videoId: String,
-        @Query("textFormat") textFormat: String = "plainText",
-        @Query("maxResults") maxResults: Int = 20,
-        @Query("key") apiKey: String
-    ): CommentThreadsResponse
 }

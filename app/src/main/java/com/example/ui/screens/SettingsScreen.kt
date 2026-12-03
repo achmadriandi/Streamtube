@@ -100,7 +100,7 @@ fun SettingsScreen(
                         }
 
                         Text(
-                            text = "StreamTube sudah mendukung pencarian video YouTube secara langsung tanpa API Key. Jika Anda memiliki YouTube Data API v3 Key pribadi, masukkan di bawah ini untuk memakai kuota API resmi dan komentar live.",
+                            text = "StreamTube sudah mendukung pencarian video YouTube secara langsung tanpa API Key. Jika Anda memiliki YouTube Data API v3 Key pribadi, masukkan di bawah ini untuk memakai kuota API resmi.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.secondary
                         )

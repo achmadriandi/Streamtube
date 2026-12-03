@@ -6,13 +6,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -21,9 +21,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -52,6 +53,12 @@ class MainActivity : ComponentActivity() {
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
                     val currentRoute = navBackStackEntry?.destination?.route
                     val availableUpdate by viewModel.availableUpdate.collectAsState()
+
+                    LaunchedEffect(currentRoute) {
+                        if (currentRoute == "home") {
+                            viewModel.refreshHomeIfBehaviorUpdated()
+                        }
+                    }
 
                     fun navigateTopLevel(route: String) {
                         navController.navigate(route) {
@@ -148,21 +155,15 @@ class MainActivity : ComponentActivity() {
                                                 bottom = if (isTvDevice) 16.dp else 0.dp
                                             ),
                                         header = {
-                                            Box(
+                                            Image(
+                                                painter = painterResource(id = R.drawable.streamtube_logo),
+                                                contentDescription = "StreamTube",
+                                                contentScale = ContentScale.Crop,
                                                 modifier = Modifier
                                                     .padding(vertical = 12.dp)
-                                                    .size(40.dp)
+                                                    .size(44.dp)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(MaterialTheme.colorScheme.primary),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = "StreamTube",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(24.dp)
-                                                )
-                                            }
+                                            )
                                         }
                                     ) {
                                         NavigationRailItem(

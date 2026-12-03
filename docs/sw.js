@@ -1,10 +1,11 @@
-const CACHE_NAME = 'streamtube-web-v1';
+const CACHE_NAME = 'streamtube-web-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
-  './icon.svg',
+  './icon.png',
+  './icon-192.png',
   './manifest.webmanifest'
 ];
 

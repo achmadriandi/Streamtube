@@ -6,6 +6,14 @@ const PIPED_INSTANCES = [
   'https://api.piped.private.coffee'
 ];
 
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'you', 'your',
+  'official', 'video', 'music', 'audio', 'lyric', 'lyrics', 'live',
+  'full', 'hd', '4k', 'feat', 'ft', 'vs', 'episode', 'part',
+  'yang', 'dan', 'untuk', 'dari', 'ini', 'itu', 'dengan', 'pada',
+  'resmi', 'terbaru', 'cara', 'lagu', 'podcast'
+]);
+
 const FALLBACK_VIDEOS = [
   {
     id: 'jfKfPfyJRdk',
@@ -68,16 +76,22 @@ const state = {
   view: 'home',
   category: 'All',
   videos: [],
+  searchResults: [],
   knownVideos: loadJson('streamtube_known_videos', {}),
   likedIds: loadJson('streamtube_liked', []),
   savedIds: loadJson('streamtube_saved', []),
   searchHistory: loadJson('streamtube_history', []),
+  watchStats: loadJson('streamtube_watch_stats', {}),
+  autoPlay: localStorage.getItem('streamtube_autoplay') !== 'false',
   apiKey: localStorage.getItem('streamtube_api_key') || '',
   libraryTab: 'liked',
   selectedVideo: null,
   playerHost: 'https://www.youtube-nocookie.com',
+  ytPlayer: null,
+  ytPlayerHost: '',
+  initialUnmuteApplied: false,
+  homeDirtyFromWatch: false,
   suggestions: [],
-  comments: [],
   notice: ''
 };
 
@@ -99,6 +113,8 @@ function saveState() {
   localStorage.setItem('streamtube_liked', JSON.stringify(state.likedIds));
   localStorage.setItem('streamtube_saved', JSON.stringify(state.savedIds));
   localStorage.setItem('streamtube_history', JSON.stringify(state.searchHistory));
+  localStorage.setItem('streamtube_watch_stats', JSON.stringify(state.watchStats));
+  localStorage.setItem('streamtube_autoplay', String(state.autoPlay));
 }
 
 function escapeHtml(text) {
@@ -176,6 +192,124 @@ function formatCount(val) {
   return `${n} views`;
 }
 
+function extractKeywords(title) {
+  const words = (title || '')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+  return [...new Set(words)];
+}
+
+function scoreWatchEntry(entry) {
+  const likeBonus = state.likedIds.includes(entry.id) ? 3 : 0;
+  const saveBonus = state.savedIds.includes(entry.id) ? 1.5 : 0;
+  const ageHours = Math.max(0, Date.now() - (entry.lastPlayedAt || 0)) / 3600000;
+  const recencyBoost = 2 / (1 + ageHours / 24);
+  return (entry.playCount || 1) * 3 + likeBonus + saveBonus + recencyBoost;
+}
+
+function recordVideoWatch(video) {
+  if (!video || !isSafeVideoId(video.id)) return;
+  const prev = state.watchStats[video.id];
+  state.watchStats[video.id] = {
+    id: video.id,
+    title: video.title || 'Untitled',
+    channelTitle: video.channelTitle || 'YouTube',
+    playCount: (prev?.playCount || 0) + 1,
+    lastPlayedAt: Date.now()
+  };
+
+  const entries = Object.values(state.watchStats)
+    .sort((a, b) => scoreWatchEntry(b) - scoreWatchEntry(a))
+    .slice(0, 60);
+  const trimmedMap = {};
+  entries.forEach((e) => {
+    trimmedMap[e.id] = e;
+  });
+  state.watchStats = trimmedMap;
+  state.homeDirtyFromWatch = true;
+  if (state.category === 'All' && state.videos.length > 0) {
+    state.videos = rankVideosByBehavior(state.videos);
+  }
+  saveState();
+}
+
+function buildBehaviorQueries() {
+  const entries = Object.values(state.watchStats).sort((a, b) => scoreWatchEntry(b) - scoreWatchEntry(a));
+  if (!entries.length) return [];
+
+  const channelScores = {};
+  const keywordScores = {};
+
+  entries.forEach((entry) => {
+    const w = scoreWatchEntry(entry);
+    const ch = (entry.channelTitle || '').trim();
+    if (ch && ch.toLowerCase() !== 'youtube' && ch.toLowerCase() !== 'youtube channel') {
+      channelScores[ch] = (channelScores[ch] || 0) + w;
+    }
+    extractKeywords(entry.title).forEach((kw) => {
+      keywordScores[kw] = (keywordScores[kw] || 0) + w;
+    });
+  });
+
+  const topKeywords = Object.entries(keywordScores)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([k]) => k);
+  const topChannel = Object.entries(channelScores).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+  const topicQuery = topKeywords.join(' ').trim();
+
+  const queries = [];
+  if (topChannel && topKeywords.length) {
+    queries.push(`${topChannel} ${topKeywords[0]}`);
+  } else if (topChannel) {
+    queries.push(topChannel);
+  }
+  if (topicQuery && !queries.some((q) => q.toLowerCase() === topicQuery.toLowerCase())) {
+    queries.push(topicQuery);
+  }
+  if (queries.length < 2 && state.searchHistory.length) {
+    queries.push(state.searchHistory[0]);
+  }
+  return [...new Set(queries.map((q) => q.trim()).filter(Boolean))].slice(0, 2);
+}
+
+function rankVideosByBehavior(candidates) {
+  const entries = Object.values(state.watchStats);
+  if (!entries.length || !candidates.length) return candidates;
+
+  const channelWeights = {};
+  const keywordWeights = {};
+  let lastWatchedId = '';
+  let latestTs = -1;
+
+  entries.forEach((entry) => {
+    const w = scoreWatchEntry(entry);
+    const chKey = (entry.channelTitle || '').trim().toLowerCase();
+    if (chKey) channelWeights[chKey] = (channelWeights[chKey] || 0) + w;
+    extractKeywords(entry.title).forEach((kw) => {
+      keywordWeights[kw] = (keywordWeights[kw] || 0) + w;
+    });
+    if ((entry.lastPlayedAt || 0) > latestTs) {
+      latestTs = entry.lastPlayedAt || 0;
+      lastWatchedId = entry.id;
+    }
+  });
+
+  return candidates
+    .map((video, idx) => {
+      const chKey = (video.channelTitle || '').trim().toLowerCase();
+      const chScore = (channelWeights[chKey] || 0) * 1.4;
+      const kwScore = extractKeywords(video.title).reduce((sum, kw) => sum + (keywordWeights[kw] || 0), 0) * 0.45;
+      const rewatchBonus = (state.watchStats[video.id]?.playCount || 0) * 0.5;
+      const recentPenalty = video.id === lastWatchedId ? -2.5 : 0;
+      const orderTie = (candidates.length - idx) * 0.05;
+      return { video, score: chScore + kwScore + rewatchBonus + recentPenalty + orderTie };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map((item) => item.video);
+}
+
 async function fetchJsonWithTimeout(url, timeoutMs = 4500) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -199,7 +333,10 @@ async function fetchFromYouTubeApi(query) {
       id: it.id,
       title: it.snippet?.title || 'Untitled',
       description: it.snippet?.description || '',
-      thumbnailUrl: it.snippet?.thumbnails?.high?.url || `https://img.youtube.com/vi/${it.id}/hqdefault.jpg`,
+      thumbnailUrl: sanitizeHttpsUrl(
+        it.snippet?.thumbnails?.high?.url,
+        `https://img.youtube.com/vi/${encodeURIComponent(it.id)}/hqdefault.jpg`
+      ),
       channelTitle: it.snippet?.channelTitle || 'YouTube',
       publishedAt: (it.snippet?.publishedAt || '').slice(0, 10),
       viewCount: formatCount(it.statistics?.viewCount),
@@ -211,7 +348,7 @@ async function fetchFromYouTubeApi(query) {
     `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=24&q=${encodeURIComponent(query)}&key=${key}`,
     7000
   );
-  const ids = (searchData.items || []).map((i) => i.id?.videoId).filter(Boolean);
+  const ids = (searchData.items || []).map((i) => i.id?.videoId).filter(isSafeVideoId);
   if (!ids.length) return [];
 
   const detailsData = await fetchJsonWithTimeout(
@@ -222,7 +359,10 @@ async function fetchFromYouTubeApi(query) {
     id: it.id,
     title: it.snippet?.title || 'Untitled',
     description: it.snippet?.description || '',
-    thumbnailUrl: it.snippet?.thumbnails?.high?.url || `https://img.youtube.com/vi/${it.id}/hqdefault.jpg`,
+    thumbnailUrl: sanitizeHttpsUrl(
+      it.snippet?.thumbnails?.high?.url,
+      `https://img.youtube.com/vi/${encodeURIComponent(it.id)}/hqdefault.jpg`
+    ),
     channelTitle: it.snippet?.channelTitle || 'YouTube',
     publishedAt: (it.snippet?.publishedAt || '').slice(0, 10),
     viewCount: formatCount(it.statistics?.viewCount),
@@ -263,6 +403,13 @@ async function fetchFromPiped(query) {
   return [];
 }
 
+async function fetchVideosByQuery(query) {
+  if (state.apiKey) {
+    return fetchFromYouTubeApi(query);
+  }
+  return fetchFromPiped(query);
+}
+
 async function resolveVideoById(videoId) {
   try {
     const info = await fetchJsonWithTimeout(
@@ -273,7 +420,7 @@ async function resolveVideoById(videoId) {
       id: videoId,
       title: info.title || `YouTube Video (${videoId})`,
       description: `Dimuat langsung dari tautan YouTube: https://youtu.be/${videoId}`,
-      thumbnailUrl: info.thumbnail_url || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+      thumbnailUrl: sanitizeHttpsUrl(info.thumbnail_url, `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`),
       channelTitle: info.author_name || 'YouTube',
       publishedAt: 'Direct Link',
       viewCount: 'YouTube',
@@ -301,31 +448,59 @@ function registerVideos(list) {
 }
 
 async function loadFeed(queryOverride = null) {
-  const query = queryOverride !== null
+  const isManualQuery = queryOverride !== null;
+  const query = isManualQuery
     ? queryOverride
     : (state.category === 'All' ? '' : `${state.category} youtube`);
 
   state.notice = 'Memuat video...';
+  state.homeDirtyFromWatch = false;
   renderHome();
 
   try {
     let results = [];
-    if (state.apiKey) {
-      results = await fetchFromYouTubeApi(query);
-      state.notice = '';
-    } else {
-      results = await fetchFromPiped(query);
-      if (results.length > 0) {
-        state.notice = '';
+    if (!isManualQuery && state.category === 'All') {
+      const behaviorQueries = buildBehaviorQueries();
+      if (behaviorQueries.length > 0) {
+        const settled = await Promise.allSettled([
+          fetchVideosByQuery(behaviorQueries[0]),
+          behaviorQueries[1] ? fetchVideosByQuery(behaviorQueries[1]) : Promise.resolve([]),
+          fetchVideosByQuery('')
+        ]);
+        const mergedMap = new Map();
+        settled.forEach((res) => {
+          if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+            res.value.forEach((v) => {
+              if (isSafeVideoId(v?.id) && !mergedMap.has(v.id)) {
+                mergedMap.set(v.id, v);
+              }
+            });
+          }
+        });
+        results = Array.from(mergedMap.values());
       } else {
-        results = FALLBACK_VIDEOS;
-        state.notice = 'Server pencarian publik sedang sibuk. Anda dapat menempel link video YouTube langsung di kotak pencarian atau menambahkan YouTube Data API v3 Key di Settings.';
+        results = await fetchVideosByQuery('');
       }
+    } else {
+      results = await fetchVideosByQuery(query);
     }
+
+    if (isManualQuery) {
+      state.searchResults = results;
+    }
+
+    if (results.length > 0) {
+      state.notice = '';
+      results = rankVideosByBehavior(results);
+    } else {
+      results = rankVideosByBehavior(FALLBACK_VIDEOS);
+      state.notice = 'Server pencarian publik sedang sibuk. Anda dapat menempel link video YouTube langsung di kotak pencarian atau menambahkan YouTube Data API v3 Key di Settings.';
+    }
+
     state.videos = results;
     registerVideos(results);
   } catch (err) {
-    state.videos = FALLBACK_VIDEOS;
+    state.videos = rankVideosByBehavior(FALLBACK_VIDEOS);
     state.notice = `Gagal memuat feed (${err.message}). Menampilkan daftar bawaan.`;
   }
   renderHome();
@@ -482,6 +657,15 @@ function renderHome() {
     });
   });
 
+  const personalBar = document.getElementById('personalizationBar');
+  const behaviorQueries = state.category === 'All' ? buildBehaviorQueries() : [];
+  if (behaviorQueries.length > 0) {
+    personalBar.textContent = `✨ Dipersonalisasi dari tontonan Anda: ${behaviorQueries[0]}`;
+    personalBar.classList.remove('hidden');
+  } else {
+    personalBar.classList.add('hidden');
+  }
+
   const noticeEl = document.getElementById('feedNotice');
   if (state.notice) {
     noticeEl.textContent = state.notice;
@@ -493,59 +677,119 @@ function renderHome() {
   renderVideoCards(document.getElementById('homeGrid'), state.videos);
 }
 
-async function fetchVideoComments(videoId) {
-  if (!state.apiKey) return [];
-  try {
-    const data = await fetchJsonWithTimeout(
-      `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&videoId=${encodeURIComponent(videoId)}&maxResults=15&key=${encodeURIComponent(state.apiKey)}`,
-      6000
-    );
-    return (data.items || []).map((t) => {
-      const s = t.snippet?.topLevelComment?.snippet;
-      return {
-        author: s?.authorDisplayName || 'User',
-        avatar: s?.authorProfileImageUrl || '',
-        text: s?.textOriginal || s?.textDisplay || '',
-        date: (s?.publishedAt || '').slice(0, 10)
-      };
-    });
-  } catch {
-    return [];
+function getUpNextQueue(currentVideo) {
+  if (!currentVideo) return [];
+  const activeList = state.searchResults.some((v) => v.id === currentVideo.id)
+    ? state.searchResults
+    : state.videos;
+
+  const map = new Map();
+  const idx = activeList.findIndex((v) => v.id === currentVideo.id);
+  if (idx >= 0) {
+    activeList.slice(idx + 1).forEach((v) => map.set(v.id, v));
+    activeList.slice(0, idx).forEach((v) => map.set(v.id, v));
+  } else {
+    activeList.forEach((v) => map.set(v.id, v));
   }
+  state.videos.forEach((v) => {
+    if (!map.has(v.id)) map.set(v.id, v);
+  });
+  Object.values(state.knownVideos).forEach((v) => {
+    if (!map.has(v.id)) map.set(v.id, v);
+  });
+  map.delete(currentVideo.id);
+
+  return Array.from(map.values()).filter((v) => isSafeVideoId(v?.id)).slice(0, 15);
 }
 
-async function openPlayer(video) {
+function ensureYouTubeIframeApi() {
+  if (window.YT && typeof window.YT.Player === 'function') {
+    return Promise.resolve(window.YT);
+  }
+  if (window.__ytApiPromise) return window.__ytApiPromise;
+
+  window.__ytApiPromise = new Promise((resolve) => {
+    const prevReady = window.onYouTubeIframeAPIReady;
+    const timeout = setTimeout(() => resolve(null), 5000);
+    window.onYouTubeIframeAPIReady = () => {
+      clearTimeout(timeout);
+      if (typeof prevReady === 'function') prevReady();
+      resolve(window.YT || null);
+    };
+    const script = document.createElement('script');
+    script.src = 'https://www.youtube.com/iframe_api';
+    script.async = true;
+    script.onerror = () => {
+      clearTimeout(timeout);
+      resolve(null);
+    };
+    document.head.appendChild(script);
+  });
+  return window.__ytApiPromise;
+}
+
+function destroyYtPlayer() {
+  if (state.ytPlayer && typeof state.ytPlayer.destroy === 'function') {
+    try {
+      state.ytPlayer.destroy();
+    } catch {
+      // ignore
+    }
+  }
+  state.ytPlayer = null;
+  state.ytPlayerHost = '';
+}
+
+function playNextVideo() {
+  const queue = getUpNextQueue(state.selectedVideo);
+  if (!queue.length) return;
+  openPlayer(queue[0], { reusePlayer: true });
+}
+
+async function openPlayer(video, options = {}) {
   if (!video || !isSafeVideoId(video.id)) return;
   state.selectedVideo = video;
-  state.comments = [];
+  state.initialUnmuteApplied = false;
+  recordVideoWatch(video);
   window.location.hash = `watch=${encodeURIComponent(video.id)}`;
+
+  const wasInPlayer = state.view === 'player';
   setView('player');
-  renderPlayer();
-  state.comments = await fetchVideoComments(video.id);
-  if (state.view === 'player' && state.selectedVideo?.id === video.id) {
-    renderPlayerComments();
+
+  if (options.reusePlayer && wasInPlayer && state.ytPlayer && typeof state.ytPlayer.loadVideoById === 'function') {
+    renderPlayerDetails();
+    try {
+      state.ytPlayer.loadVideoById(video.id);
+      if (typeof state.ytPlayer.unMute === 'function') state.ytPlayer.unMute();
+      if (typeof state.ytPlayer.setVolume === 'function') state.ytPlayer.setVolume(100);
+      return;
+    } catch {
+      // fallback to full player mount
+    }
   }
+
+  await mountFullPlayer();
 }
 
-function renderPlayer() {
+async function mountFullPlayer() {
   const video = state.selectedVideo;
   if (!video || !isSafeVideoId(video.id)) return;
-  const isLiked = state.likedIds.includes(video.id);
-  const isSaved = state.savedIds.includes(video.id);
+
+  destroyYtPlayer();
   const safeHost = state.playerHost === 'https://www.youtube.com'
     ? 'https://www.youtube.com'
     : 'https://www.youtube-nocookie.com';
-  const embedSrc = `${safeHost}/embed/${encodeURIComponent(video.id)}?autoplay=1&rel=0&modestbranding=1&playsinline=1`;
 
   const container = document.getElementById('view-player');
   container.innerHTML = `
     <div style="margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
       <button type="button" class="btn btn-outline" id="playerBackBtn">← Kembali</button>
       <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <button type="button" class="btn" id="nextVideoTopBtn">Selanjutnya ⏭</button>
         <button type="button" class="btn" id="switchPlayerHostBtn">
-          ${state.playerHost.includes('nocookie') ? 'Mode: NoCookie Embed' : 'Mode: YouTube Embed'}
+          ${safeHost.includes('nocookie') ? 'Mode: NoCookie Embed' : 'Mode: YouTube Embed'}
         </button>
-        <a class="btn btn-outline" href="https://www.youtube.com/watch?v=${escapeHtml(video.id)}" target="_blank" rel="noopener noreferrer">
+        <a class="btn btn-outline" id="openExternalYouTubeLink" href="https://www.youtube.com/watch?v=${escapeHtml(video.id)}" target="_blank" rel="noopener noreferrer">
           Buka di YouTube ↗
         </a>
       </div>
@@ -554,125 +798,221 @@ function renderPlayer() {
     <div class="player-layout">
       <div>
         <div class="player-frame-wrap">
-          <iframe
-            src="${embedSrc}"
-            title="${escapeHtml(video.title)}"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-            allowfullscreen
-          ></iframe>
+          <div id="ytPlayerContainer" style="width:100%;height:100%;"></div>
         </div>
-        <div class="player-actions-bar">
-          <button type="button" class="btn ${isLiked ? 'btn-primary' : ''}" id="likeVideoBtn">
-            ${isLiked ? '♥ Liked' : '♡ Like'}
-          </button>
-          <button type="button" class="btn ${isSaved ? 'btn-primary' : ''}" id="saveVideoBtn">
-            ${isSaved ? '✓ Tersimpan' : '+ Watch Later'}
-          </button>
-          <button type="button" class="btn" id="shareVideoBtn">Bagikan</button>
-        </div>
+        <div class="player-actions-bar" id="playerActionsBar"></div>
       </div>
 
-      <div>
-        <div class="panel-card">
-          <h2 style="font-size: 1.1rem; line-height: 1.4;">${escapeHtml(video.title)}</h2>
-          <p class="card-sub" style="margin-top: 6px;">${escapeHtml(video.viewCount)} • ${escapeHtml(video.publishedAt)}</p>
-          <div style="display: flex; align-items: center; gap: 10px; margin-top: 14px;">
-            <div class="avatar-circle primary">${escapeHtml((video.channelTitle || 'Y').slice(0, 1).toUpperCase())}</div>
-            <div>
-              <div style="font-weight: 600;">${escapeHtml(video.channelTitle)}</div>
-              <div class="card-sub">YouTube Channel</div>
-            </div>
-          </div>
-          <p style="margin-top: 14px; font-size: 0.9rem; color: var(--text-muted); white-space: pre-line; line-height: 1.5;">
-            ${escapeHtml(video.description || 'Tidak ada deskripsi.')}
-          </p>
-        </div>
-
-        <div class="panel-card">
-          <h3 style="font-size: 1rem; margin-bottom: 8px;">Komentar</h3>
-          <div id="playerCommentsBox"></div>
-        </div>
-      </div>
+      <div id="playerSidebar"></div>
     </div>
   `;
 
   document.getElementById('playerBackBtn').addEventListener('click', () => {
+    destroyYtPlayer();
     history.replaceState(null, '', window.location.pathname);
     setView('home');
+  });
+
+  document.getElementById('nextVideoTopBtn').addEventListener('click', () => {
+    playNextVideo();
   });
 
   document.getElementById('switchPlayerHostBtn').addEventListener('click', () => {
     state.playerHost = state.playerHost.includes('nocookie')
       ? 'https://www.youtube.com'
       : 'https://www.youtube-nocookie.com';
-    renderPlayer();
-    renderPlayerComments();
+    mountFullPlayer();
   });
 
-  document.getElementById('likeVideoBtn').addEventListener('click', () => {
-    if (state.likedIds.includes(video.id)) {
-      state.likedIds = state.likedIds.filter((id) => id !== video.id);
-    } else {
-      state.likedIds = [video.id, ...state.likedIds];
-    }
-    saveState();
-    renderPlayer();
-    renderPlayerComments();
-  });
+  renderPlayerDetails();
 
-  document.getElementById('saveVideoBtn').addEventListener('click', () => {
-    if (state.savedIds.includes(video.id)) {
-      state.savedIds = state.savedIds.filter((id) => id !== video.id);
-    } else {
-      state.savedIds = [video.id, ...state.savedIds];
-    }
-    saveState();
-    renderPlayer();
-    renderPlayerComments();
-  });
+  const YT = await ensureYouTubeIframeApi();
+  if (state.view !== 'player' || state.selectedVideo?.id !== video.id) return;
 
-  document.getElementById('shareVideoBtn').addEventListener('click', async () => {
-    const shareUrl = `${window.location.origin}${window.location.pathname}#watch=${video.id}`;
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: video.title, url: shareUrl });
-        return;
-      } catch {
-        // fallback copy
+  const targetEl = document.getElementById('ytPlayerContainer');
+  if (!targetEl) return;
+
+  if (YT && typeof YT.Player === 'function') {
+    state.ytPlayerHost = safeHost;
+    state.ytPlayer = new YT.Player('ytPlayerContainer', {
+      host: safeHost,
+      videoId: video.id,
+      playerVars: {
+        autoplay: 1,
+        mute: 0,
+        playsinline: 1,
+        rel: 0,
+        modestbranding: 1,
+        origin: window.location.origin
+      },
+      events: {
+        onReady: (event) => {
+          try {
+            if (typeof event.target.unMute === 'function') event.target.unMute();
+            if (typeof event.target.setVolume === 'function') event.target.setVolume(100);
+            event.target.playVideo();
+          } catch {
+            // ignore
+          }
+        },
+        onStateChange: (event) => {
+          if (event.data === 1 && !state.initialUnmuteApplied) {
+            state.initialUnmuteApplied = true;
+            try {
+              if (typeof event.target.isMuted === 'function' && event.target.isMuted()) {
+                event.target.unMute();
+              }
+              if (typeof event.target.getVolume === 'function' && event.target.getVolume() === 0) {
+                event.target.setVolume(100);
+              }
+            } catch {
+              // ignore
+            }
+          } else if (event.data === 0 && state.autoPlay) {
+            playNextVideo();
+          }
+        }
       }
-    }
-    await navigator.clipboard?.writeText(shareUrl);
-    alert('Link video disalin ke clipboard!');
-  });
-
-  renderPlayerComments();
+    });
+  } else {
+    const embedSrc = `${safeHost}/embed/${encodeURIComponent(video.id)}?autoplay=1&mute=0&rel=0&modestbranding=1&playsinline=1&enablejsapi=1`;
+    targetEl.innerHTML = `
+      <iframe
+        src="${embedSrc}"
+        title="${escapeHtml(video.title)}"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+        allowfullscreen
+      ></iframe>
+    `;
+  }
 }
 
-function renderPlayerComments() {
-  const box = document.getElementById('playerCommentsBox');
-  if (!box) return;
-  if (!state.apiKey) {
-    box.innerHTML = '<p class="card-sub">Tambahkan YouTube Data API v3 Key di Settings untuk memuat komentar live.</p>';
-    return;
+function renderPlayerDetails() {
+  const video = state.selectedVideo;
+  if (!video || !isSafeVideoId(video.id)) return;
+
+  const externalLink = document.getElementById('openExternalYouTubeLink');
+  if (externalLink) {
+    externalLink.href = `https://www.youtube.com/watch?v=${encodeURIComponent(video.id)}`;
   }
-  if (!state.comments.length) {
-    box.innerHTML = '<p class="card-sub">Memuat komentar atau belum ada komentar.</p>';
-    return;
+
+  const isLiked = state.likedIds.includes(video.id);
+  const isSaved = state.savedIds.includes(video.id);
+  const upNext = getUpNextQueue(video);
+
+  const actionsBar = document.getElementById('playerActionsBar');
+  if (actionsBar) {
+    actionsBar.innerHTML = `
+      <button type="button" class="btn ${isLiked ? 'btn-primary' : ''}" id="likeVideoBtn">
+        ${isLiked ? '♥ Liked' : '♡ Like'}
+      </button>
+      <button type="button" class="btn ${isSaved ? 'btn-primary' : ''}" id="saveVideoBtn">
+        ${isSaved ? '✓ Tersimpan' : '+ Watch Later'}
+      </button>
+      <button type="button" class="btn" id="shareVideoBtn">Bagikan</button>
+    `;
+
+    document.getElementById('likeVideoBtn').addEventListener('click', () => {
+      if (state.likedIds.includes(video.id)) {
+        state.likedIds = state.likedIds.filter((id) => id !== video.id);
+      } else {
+        state.likedIds = [video.id, ...state.likedIds];
+      }
+      saveState();
+      renderPlayerDetails();
+    });
+
+    document.getElementById('saveVideoBtn').addEventListener('click', () => {
+      if (state.savedIds.includes(video.id)) {
+        state.savedIds = state.savedIds.filter((id) => id !== video.id);
+      } else {
+        state.savedIds = [video.id, ...state.savedIds];
+      }
+      saveState();
+      renderPlayerDetails();
+    });
+
+    document.getElementById('shareVideoBtn').addEventListener('click', async () => {
+      const shareUrl = `${window.location.origin}${window.location.pathname}#watch=${video.id}`;
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: video.title, url: shareUrl });
+          return;
+        } catch {
+          // fallback copy
+        }
+      }
+      await navigator.clipboard?.writeText(shareUrl);
+      alert('Link video disalin ke clipboard!');
+    });
   }
-  box.innerHTML = state.comments
-    .map((c) => {
-      const safeAvatar = sanitizeHttpsUrl(c.avatar, './icon.svg');
-      return `
-      <div class="comment-row">
-        <img class="comment-avatar" src="${escapeHtml(safeAvatar)}" alt="${escapeHtml(c.author)}" />
+
+  const sidebar = document.getElementById('playerSidebar');
+  if (!sidebar) return;
+
+  const upNextHtml = upNext.length
+    ? upNext.map((item) => {
+        const safeThumb = sanitizeHttpsUrl(
+          item.thumbnailUrl,
+          `https://img.youtube.com/vi/${encodeURIComponent(item.id)}/hqdefault.jpg`
+        );
+        return `
+          <button type="button" class="up-next-item" data-next-id="${escapeHtml(item.id)}">
+            <div class="up-next-thumb">
+              <img src="${escapeHtml(safeThumb)}" alt="${escapeHtml(item.title)}" loading="lazy" />
+              ${item.duration ? `<span class="duration-badge">${escapeHtml(item.duration)}</span>` : ''}
+            </div>
+            <div style="min-width:0;flex:1;">
+              <div class="card-title">${escapeHtml(item.title)}</div>
+              <div class="card-sub">${escapeHtml(item.channelTitle)} • ${escapeHtml(item.viewCount)}</div>
+            </div>
+          </button>
+        `;
+      }).join('')
+    : '<p class="card-sub">Belum ada video selanjutnya di antrean.</p>';
+
+  sidebar.innerHTML = `
+    <div class="panel-card">
+      <h2 style="font-size: 1.1rem; line-height: 1.4;">${escapeHtml(video.title)}</h2>
+      <p class="card-sub" style="margin-top: 6px;">${escapeHtml(video.viewCount)} • ${escapeHtml(video.publishedAt)}</p>
+      <div style="display: flex; align-items: center; gap: 10px; margin-top: 14px;">
+        <div class="avatar-circle primary">${escapeHtml((video.channelTitle || 'Y').slice(0, 1).toUpperCase())}</div>
         <div>
-          <div style="font-size: 0.84rem; font-weight: 600;">${escapeHtml(c.author)} <span class="card-sub">${escapeHtml(c.date)}</span></div>
-          <div style="font-size: 0.88rem; margin-top: 3px; line-height: 1.4;">${escapeHtml(c.text)}</div>
+          <div style="font-weight: 600;">${escapeHtml(video.channelTitle)}</div>
+          <div class="card-sub">YouTube Channel</div>
         </div>
       </div>
-    `;
-    })
-    .join('');
+      <p style="margin-top: 14px; font-size: 0.9rem; color: var(--text-muted); white-space: pre-line; line-height: 1.5;">
+        ${escapeHtml(video.description || 'Tidak ada deskripsi.')}
+      </p>
+    </div>
+
+    <div class="panel-card">
+      <div class="up-next-header">
+        <h3 style="font-size: 1rem;">Video Selanjutnya</h3>
+        <label class="autoplay-toggle">
+          <input type="checkbox" id="autoPlayCheckbox" ${state.autoPlay ? 'checked' : ''} />
+          <span>Putar Otomatis</span>
+        </label>
+      </div>
+      <div class="up-next-list">
+        ${upNextHtml}
+      </div>
+    </div>
+  `;
+
+  document.getElementById('autoPlayCheckbox')?.addEventListener('change', (e) => {
+    state.autoPlay = Boolean(e.target.checked);
+    saveState();
+  });
+
+  sidebar.querySelectorAll('.up-next-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-next-id');
+      const nextVideo = state.knownVideos[id] || upNext.find((v) => v.id === id);
+      if (nextVideo) openPlayer(nextVideo, { reusePlayer: true });
+    });
+  });
 }
 
 function renderLibrary() {
@@ -689,6 +1029,9 @@ function renderLibrary() {
 }
 
 function setView(viewName) {
+  if (state.view === 'player' && viewName !== 'player') {
+    destroyYtPlayer();
+  }
   state.view = viewName;
   ['home', 'player', 'library', 'settings'].forEach((name) => {
     document.getElementById(`view-${name}`).classList.toggle('hidden', name !== viewName);
@@ -697,6 +1040,9 @@ function setView(viewName) {
     btn.classList.toggle('active', btn.getAttribute('data-view') === viewName);
   });
   if (viewName === 'library') renderLibrary();
+  if (viewName === 'home' && state.homeDirtyFromWatch && state.category === 'All') {
+    loadFeed();
+  }
 }
 
 function initEvents() {
@@ -791,7 +1137,7 @@ async function boot() {
       const video = state.knownVideos[id] || (await resolveVideoById(id));
       state.knownVideos[video.id] = video;
       saveState();
-      openPlayer(video);
+      await openPlayer(video);
       loadFeed();
       return;
     }

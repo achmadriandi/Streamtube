@@ -6,26 +6,22 @@
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' https://suggestqueries.google.com; frame-src https://www.youtube-nocookie.com https://www.youtube.com; img-src 'self' https: data:; connect-src 'self' https://www.googleapis.com https://noembed.com https://pipedapi.kavin.rocks https://pipedapi.adminforge.de https://api.piped.private.coffee; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
+    content="default-src 'self'; script-src 'self' https://suggestqueries.google.com https://www.youtube.com https://s.ytimg.com; frame-src https://www.youtube-nocookie.com https://www.youtube.com; img-src 'self' https: data:; connect-src 'self' https://www.googleapis.com https://noembed.com https://pipedapi.kavin.rocks https://pipedapi.adminforge.de https://api.piped.private.coffee; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
   />
   <meta name="theme-color" content="#0F0F0F" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="StreamTube" />
   <title>StreamTube Web</title>
-  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon.png" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand" id="brandHomeBtn" role="button" tabindex="0" aria-label="StreamTube Home">
-      <div class="brand-badge">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="#ffffff" aria-hidden="true">
-          <polygon points="8,5 19,12 8,19" />
-        </svg>
-      </div>
+      <img src="./icon-192.png" alt="StreamTube Logo" class="brand-logo" />
       <span class="brand-text">StreamTube Web</span>
     </div>
 
@@ -83,6 +79,7 @@
     <main class="main-content" id="mainContent">
       <section id="view-home">
         <div class="chips-row" id="categoryChips"></div>
+        <div class="personalization-bar hidden" id="personalizationBar"></div>
         <div class="banner-notice hidden" id="feedNotice"></div>
         <div class="video-grid" id="homeGrid"></div>
       </section>
@@ -101,7 +98,7 @@
         <div class="panel-card">
           <h3>YouTube Data API v3 Key (Opsional)</h3>
           <p style="color: var(--text-muted); font-size: 0.9rem; margin-top: 8px; line-height: 1.5;">
-            Masukkan YouTube Data API v3 Key Anda (disimpan lokal di browser) untuk pencarian live, trending sesuai wilayah, dan komentar YouTube langsung dari web. Tanpa API key, Anda tetap bisa menempel link video YouTube langsung di kotak pencarian atau memutar daftar pilihan.
+            Masukkan YouTube Data API v3 Key Anda (disimpan lokal di browser) untuk pencarian live dan trending sesuai wilayah langsung dari web. Tanpa API key, Anda tetap bisa menempel link video YouTube langsung di kotak pencarian atau memutar daftar pilihan.
           </p>
           <input type="text" class="text-input" id="apiKeyInput" placeholder="AIza..." />
           <div style="margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap;">

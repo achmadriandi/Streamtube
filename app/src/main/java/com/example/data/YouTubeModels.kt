@@ -56,8 +56,7 @@ data class ThumbnailDetail(
 @JsonClass(generateAdapter = true)
 data class Statistics(
     @Json(name = "viewCount") val viewCount: String?,
-    @Json(name = "likeCount") val likeCount: String?,
-    @Json(name = "commentCount") val commentCount: String?
+    @Json(name = "likeCount") val likeCount: String?
 )
 
 @JsonClass(generateAdapter = true)
@@ -65,36 +64,6 @@ data class ContentDetails(
     @Json(name = "duration") val duration: String?
 )
 
-@JsonClass(generateAdapter = true)
-data class CommentThreadsResponse(
-    @Json(name = "items") val items: List<CommentThreadItem>?
-)
-
-@JsonClass(generateAdapter = true)
-data class CommentThreadItem(
-    @Json(name = "snippet") val snippet: CommentThreadSnippet?
-)
-
-@JsonClass(generateAdapter = true)
-data class CommentThreadSnippet(
-    @Json(name = "topLevelComment") val topLevelComment: TopLevelComment?
-)
-
-@JsonClass(generateAdapter = true)
-data class TopLevelComment(
-    @Json(name = "snippet") val snippet: CommentSnippet?
-)
-
-@JsonClass(generateAdapter = true)
-data class CommentSnippet(
-    @Json(name = "authorDisplayName") val authorDisplayName: String?,
-    @Json(name = "authorProfileImageUrl") val authorProfileImageUrl: String?,
-    @Json(name = "textDisplay") val textDisplay: String?,
-    @Json(name = "publishedAt") val publishedAt: String?,
-    @Json(name = "likeCount") val likeCount: Int?
-)
-
-// UI Model for Video
 data class VideoModel(
     val id: String,
     val title: String,
@@ -105,15 +74,6 @@ data class VideoModel(
     val viewCount: String,
     val likeCount: String,
     val duration: String = ""
-)
-
-data class CommentModel(
-    val id: String,
-    val authorName: String,
-    val authorAvatarUrl: String,
-    val text: String,
-    val publishedAt: String,
-    val likes: Int
 )
 
 data class VideoFetchResult(
